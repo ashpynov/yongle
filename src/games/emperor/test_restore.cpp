@@ -19,6 +19,7 @@
 #include "core/diag/guard.h"
 #include "core/game.h"
 #include "core/input/keys.h"
+#include "core/input/gamepad.h"
 #include "core/display/city_zoom.h"
 #include "core/display/logical_size.h"
 #include "core/display/map_screen.h"
@@ -3394,15 +3395,141 @@ void NavigationLayouts()
           "navigation: a reached dialog control never closes its dialog");
 }
 
+void ReligionPortraitNavigation()
+{
+    namespace nav = core::input::navigation;
+    namespace en = emperor::navigation;
+    constexpr DWORD table = 0x85d960, scenario = 0xc5cae0;
+    At<int>(0x10de01c) = 1024; At<int>(0x10de018) = 768;
+    At<char>(0x10de045) = 7; At<int>(0x115f594) = 7; At<int>(0x88ec40) = 11;
+    // Native religion grid: three Ancestors at upper left, Taoist/Buddhist
+    // heroes below, and the Confucian heroes at upper right.
+    for (int i = 0; i < 12; ++i) {
+        const int column = i < 3 ? i : i < 9 ? i - 3 : i - 6;
+        const int y = i >= 3 && i < 9 ? 202 : 56;
+        At<short>(table + i * 28) = static_cast<short>(20 + column * 91);
+        At<short>(table + i * 28 + 2) = static_cast<short>(y);
+        At<short>(table + i * 28 + 4) = static_cast<short>(85 + column * 91);
+        At<short>(table + i * 28 + 6) = static_cast<short>(y + 110);
+        At<DWORD>(table + i * 28 + 8) = 0x5a9400;
+        At<unsigned char>(scenario + 0x5cc + i) = 1;
+    }
+    for (int r = 0; r < 4; ++r) At<unsigned char>(scenario + 0x5c8 + r) = 1;
+    const auto read = [&] { return en::ReadButtonsForTest(7, 200, 100, core::site::At<void>(table), 12); };
+    auto targets = read();
+    std::vector<nav::Rect> bounds;
+    for (const auto &target : targets) bounds.push_back(target.bounds);
+    Check(targets.size() == 12 && targets[0].bounds == nav::Rect{220, 156, 65, 110} &&
+          targets[0].Aim().x == 252.5 && targets[0].Aim().y == 211 && targets[0].kind == nav::TargetKind::Button,
+          "religion: every visible god portrait is a centre-aimed target at the report's actual origin");
+    Check(nav::Closest(bounds, targets[0].Aim(), 1, 0) == 1 &&
+          nav::Closest(bounds, targets[0].Aim(), 0, 1) == 3 &&
+          nav::Closest(bounds, targets[3].Aim(), 0, -1) == 0 &&
+          nav::Closest(bounds, targets[2].Aim(), 1, 0) == 9,
+          "religion: D-pad crosses portrait columns and religion groups in both grid rows");
+    At<unsigned char>(scenario + 0x5cd) = 0;
+    targets = read(); bounds.clear();
+    for (const auto &target : targets) bounds.push_back(target.bounds);
+    Check(targets.size() == 11 && nav::Closest(bounds, targets[0].Aim(), 1, 0) == 1 && targets[1].Aim().x == 434.5,
+          "religion: an absent god is skipped without inventing a clickable portrait");
+    At<unsigned char>(scenario + 0x5c9) = 0;
+    Check(read().size() == 8, "religion: a religion absent from the mission contributes no portrait targets");
+    Check(en::ReadButtonsForTest(2, 200, 100, core::site::At<void>(table), 12).size() == 8,
+          "religion: native hover and click capture cannot reintroduce absent portraits");
+    At<int>(0x88ec40) = 6;
+    Check(read().empty(), "religion: portrait targets are not captured in Commerce or other reports");
+}
+
+void BuildListNavigation()
+{
+    namespace nav = core::input::navigation;
+    namespace en = emperor::navigation;
+    namespace gp = core::input::gamepad;
+    const auto padClick = [] {
+        gp::ObserveLeftButton(true, gp::kMouseInputTag);
+        gp::ObserveLeftButton(false, gp::kMouseInputTag);
+    };
+    constexpr DWORD rows = 0x81b708;
+    At<int>(0x10de01c) = 1024; At<int>(0x10de018) = 768;
+    At<int>(0x13f8e0c) = 798; At<int>(0x13f8e08) = 1024;
+    At<int>(0x115f52c) = 206; At<int>(0xa59a04) = 100;
+    At<int>(0xa59a08) = 33; At<int>(0xa59a0c) = 3;
+    At<char>(0x10de045) = 6;
+    // The native input pass packs only available buildings into these row slots.
+    for (int i = 0; i < 4; ++i) {
+        At<short>(rows + i * 28) = 0;
+        At<short>(rows + i * 28 + 2) = static_cast<short>(i * 24);
+        At<short>(rows + i * 28 + 4) = 256;
+        At<short>(rows + i * 28 + 6) = static_cast<short>(i * 24 + 20);
+        At<DWORD>(rows + i * 28 + 8) = 0x404040;
+    }
+    nav::Point aim;
+    gp::ObserveLeftButton(true, 0); gp::ObserveLeftButton(false, 0);
+    en::BuildListForTest();
+    Check(!en::TakeBuildFocusForTest(true, true, aim), "build list: mouse selection never moves the pointer, even with gamepad enabled");
+    At<char>(0x10de045) = 1; en::BuildListForTest();
+    padClick(); At<char>(0x10de045) = 6;
+    en::BuildListForTest();
+    Check(!en::TakeBuildFocusForTest(true, false, aim), "build list: held opening click defers cursor movement");
+    Check(en::TakeBuildFocusForTest(true, true, aim) && aim.x == 603 && aim.y == 220,
+          "build list: first available row receives focus at its centre, using the native popup origin");
+    en::BuildListForTest();
+    Check(!en::TakeBuildFocusForTest(true, true, aim), "build list: further input passes do not steal focus again");
+    auto targets = en::ReadButtonsForTest(6, 475, 210, core::site::At<void>(rows), 3);
+    std::vector<nav::Rect> bounds;
+    for (const auto &target : targets) bounds.push_back(target.bounds);
+    Check(targets.size() == 3 && targets[0].kind == nav::TargetKind::Button &&
+          targets[1].Aim().x == 603 && targets[1].Aim().y == 244 &&
+          nav::Closest(bounds, aim, 0, 1) == 1 && nav::Closest(bounds, {603, 244}, 0, 1) == 2 &&
+          nav::Closest(bounds, {603, 268}, 0, 1) == -1,
+          "build list: D-pad reaches all available rows and ignores unused slots");
+    At<int>(0xa59a08) = 34; At<int>(0xa59a0c) = 2;
+    padClick();
+    en::BuildListForTest();
+    Check(en::TakeBuildFocusForTest(true, true, aim) && aim.y == 220,
+          "build list: nested group on the same screen focuses its first row");
+    At<char>(0x10de045) = 1; en::BuildListForTest();
+    Check(!en::TakeBuildFocusForTest(true, true, aim), "build list: closing the list clears pending focus");
+    padClick(); At<char>(0x10de045) = 6; At<int>(0xa59a0c) = 0; en::BuildListForTest();
+    Check(!en::TakeBuildFocusForTest(true, true, aim), "build list: empty group has no focus target");
+    At<int>(0xa59a0c) = 2; en::BuildListForTest();
+    Check(!en::TakeBuildFocusForTest(false, true, aim) && !en::TakeBuildFocusForTest(true, true, aim),
+          "build list: disabled or disconnected gamepad cancels automatic focus");
+    padClick(); At<int>(0xa59a08) = 9; At<int>(0x13f8e20) = 1; en::BuildListForTest();
+    Check(en::TakeBuildFocusForTest(true, true, aim) && aim.x == 829,
+          "build list: hidden sidebar uses the native view edge");
+    At<int>(0x10de01c) = 1280; en::BuildListForTest();
+    Check(!en::TakeBuildFocusForTest(true, true, aim), "build list: resize cannot reuse an old gamepad click to steal focus");
+    gp::ObserveLeftButton(true, 0); gp::ObserveLeftButton(false, 0);
+    At<int>(0xa59a08) = 33; en::BuildListForTest();
+    Check(!en::TakeBuildFocusForTest(true, true, aim), "build list: mouse-selected nested group keeps the pointer in place");
+    padClick(); At<int>(0xa59a08) = 34; en::BuildListForTest();
+    gp::ObserveLeftButton(true, 0);
+    Check(!en::TakeBuildFocusForTest(true, true, aim), "build list: physical mouse input cancels a pending gamepad focus move");
+    gp::ObserveLeftButton(false, 0);
+    padClick();
+    At<int>(0xa59a08) = 10; At<int>(0xa59a0c) = 33; en::BuildListForTest();
+    Check(!en::TakeBuildFocusForTest(true, true, aim), "build list: invalid row count cannot focus stale controls");
+}
+
 struct ConstructionPainter : core::options::Painter {
     struct Label { std::string text; int x, y; core::options::Font font; };
     std::vector<Label> labels;
-    int boxes = 0, top = -1, left = -1, width = 0, height = 0;
-    void Panel(int, int, int, int) override {}
+    int panelX = 0, panelY = 0, panelWidth = 0, panelHeight = 0;
+    int boxes = 0, panels = 0, strips = 0, frames = 0, coins = 0, coinX = 0, coinY = 0, top = -1, left = -1, width = 0, height = 0;
+    void Panel(int x, int y, int w, int h) override {
+        ++panels; panelX = left = x; panelY = top = y; panelWidth = width = w; panelHeight = height = h;
+    }
     void Inset(int x, int y, int w, int h) override { ++boxes; left = x; top = y; width = w; height = h; }
     void ButtonBar(int, int, int, int) override {}
-    void Frame(int, int, int, int) override {}
-    void Strip(int, int, int) override {}
+    void Frame(int, int, int, int) override { ++frames; }
+    void Strip(int x, int y, int w) override {
+        Strip(x, y, w, 20);
+    }
+    void Strip(int x, int y, int w, int h) override {
+        if (!strips++) { left = x; top = y; width = w; height = h; }
+        else height = std::max(height, y + h - top);
+    }
     void Check(int, int, bool) override {}
     void ArrowButton(int, int, core::options::Arrow, core::options::ArrowState) override {}
     void Knob(int, int) override {}
@@ -3410,8 +3537,65 @@ struct ConstructionPainter : core::options::Painter {
     void Line(int, int, int) override {}
     void Text(const char *text, int x, int y, core::options::Font font) override { labels.push_back({text, x, y, font}); }
     int TextWidth(const char *text, core::options::Font) override { return static_cast<int>(std::strlen(text)) * 7; }
+    void Coins(int x, int y) override { ++coins; coinX = x; coinY = y; }
     void TipBox(int, int, int, int) override {}
 };
+int g_noticeCost = 120, g_noticeCostTool = -1, g_noticeCostKind = -1;
+int __cdecl FakeNoticeCost(int tool, int kind)
+{
+    g_noticeCostTool = tool; g_noticeCostKind = kind;
+    return g_noticeCost;
+}
+int g_noticeBackgroundPixels[128][256];
+bool g_noticeBackgroundArtValid = true;
+int __attribute__((thiscall)) FakeNoticeBackgroundId(void *, int group)
+{
+    return group == 0x20b ? 1000 : 2000;
+}
+int __cdecl FakeNoticeBackgroundDraw(int id, int x, int y, int, int, int)
+{
+    const int tile = id - 1000;
+    const bool frame = id >= 2026 && id <= 2028;
+    g_noticeBackgroundArtValid = g_noticeBackgroundArtValid &&
+        (frame || (tile >= 13 && tile < 132 && tile % 12 >= 1 && tile % 12 <= 10));
+    const int clipLeft = At<int>(0x10c7324), clipTop = At<int>(0x10c731c),
+              clipRight = At<int>(0x10c7320), clipBottom = At<int>(0x10c7318);
+    for (int row = std::max({0, y, clipTop}); row < std::min({128, y + (frame ? 20 : 16), clipBottom}); ++row)
+        for (int col = std::max({0, x, clipLeft}); col < std::min({256, x + 16, clipRight}); ++col)
+        {
+            if (frame) g_noticeBackgroundArtValid = g_noticeBackgroundArtValid &&
+                (row - y < 3 || row - y >= 17 ||
+                 (id == 2026 && col - x < 3) || (id == 2028 && col - x >= 13));
+            g_noticeBackgroundPixels[row][col] = frame ? -1 : id;
+        }
+    return 0;
+}
+void ConstructionBackground()
+{
+    Thunk(0x5bf860, reinterpret_cast<void *>(&FakeSideClip));
+    Thunk(0x408170, reinterpret_cast<void *>(&FakeNoticeBackgroundId));
+    Thunk(0x413960, reinterpret_cast<void *>(&FakeNoticeBackgroundDraw));
+    auto *p = emperor::options_window::OnScreen();
+    At<int>(0x10c7324) = 7;
+    At<int>(0x10c731c) = 11;
+    At<int>(0x10c7320) = 240;
+    At<int>(0x10c7318) = 120;
+    std::memset(g_noticeBackgroundPixels, 0, sizeof(g_noticeBackgroundPixels));
+    p->Strip(32, 48, 176, 54);
+    bool seamless = true;
+    for (int row = 0; row < 128; ++row)
+        for (int col = 0; col < 256; ++col) {
+            int expected = row >= 48 && row < 102 && col >= 32 && col < 208
+                ? 1000 + 13 + ((row - 48) / 16) * 12 + ((col - 32) / 16) % 10 : 0;
+            if (expected && (row < 51 || row >= 99 || col < 35 || col >= 205)) expected = -1;
+            seamless = seamless && g_noticeBackgroundPixels[row][col] == expected;
+        }
+    Check(seamless && g_noticeBackgroundArtValid,
+          "construction background: continuous brown texture with only the native strip's thin outer bevel");
+    Check(At<int>(0x10c731c) == 11 && At<int>(0x10c7318) == 120 &&
+          At<int>(0x10c7324) == 7 && At<int>(0x10c7320) == 240,
+          "construction background: original drawing clip restored");
+}
 void GamepadHelp()
 {
     using F = core::options::Font;
@@ -3424,7 +3608,7 @@ void GamepadHelp()
         if (label.text == "Gamepad Control") continue;
         const int right = label.x < 320 ? 312 : 328 + p.width;
         inside = inside && label.x >= p.labels[2].x - 12 && label.x + p.TextWidth(label.text.c_str(), label.font) <= right &&
-                 label.y >= 48 && label.y + 16 <= 464;
+                 label.y >= p.panelY + 48 && label.y + 16 <= p.panelY + p.panelHeight - 16;
         wording = wording && label.text != "Close guide" &&
                   label.text.find("D-pad") == std::string::npos;
         if (label.font == F::Gold || label.font == F::SideRowValue) {
@@ -3434,19 +3618,28 @@ void GamepadHelp()
         }
         else if (label.font == F::Normal || label.font == F::Small) ++actions;
     }
-    Check(p.boxes == 3 && headers == 3 && buttons == 28 && actions == buttons + 6 && inside,
+    Check(p.boxes == 3 && headers == 3 && buttons == 33 && actions == buttons + 6 && inside,
           "gamepad help: three panels, gold headings and controls, white descriptions inside the window");
     bool aligned = true;
-    for (int i = 3; i <= 27; i += 2) aligned = aligned && p.labels[i].x == p.labels[3].x;
+    for (int i = 3; i <= 29; i += 2) aligned = aligned && p.labels[i].x == p.labels[3].x;
     Check(aligned, "gamepad help: A and B descriptions share the General description column");
-    Check(wording && p.labels.size() == 66 && p.labels[0].text == "Gamepad Control" &&
+    Check(wording && p.labels.size() == 76 && p.labels[0].text == "Gamepad Control" &&
           p.labels[2].text == "Left Stick" && p.labels[4].text == "A" && p.labels[5].text == "Build or Inspect or Left-click" &&
           p.labels[6].text == "B" && p.labels[7].text == "Back or Inspect or Right-click" &&
           p.labels[8].text == "LS click" && p.labels[9].text == "Normal view" &&
-          p.labels[61].text == "Left or Right Stick" && p.labels[63].text == "Left or Right Trigger" &&
-          p.labels[65].text == "Left or Right Bumper" && p.labels[0].font == F::DialogTitle &&
-          p.labels[5].font == F::Normal && p.labels[7].font == F::Normal && p.labels[60].font == F::Normal,
+          p.labels[71].text == "Left or Right Stick" && p.labels[73].text == "Left or Right Trigger" &&
+          p.labels[75].text == "Left or Right Bumper" && p.labels[0].font == F::DialogTitle &&
+          p.labels[5].font == F::Normal && p.labels[7].font == F::Normal && p.labels[70].font == F::Normal,
           "gamepad help: title, General shortcut order and controller legend");
+    int ministries = 0;
+    for (std::size_t i = 0; i + 1 < p.labels.size(); ++i)
+        if ((p.labels[i].text == "A" && p.labels[i + 1].text == "Religion") ||
+            (p.labels[i].text == "X" && p.labels[i + 1].text == "Commerce") ||
+            (p.labels[i].text == "Y" && p.labels[i + 1].text == "Workforce")) ++ministries;
+    Check(ministries == 3 && p.labels[44].y + 20 == p.labels[46].y && p.labels[46].y + 20 == p.labels[48].y,
+          "gamepad help: each LT ministry shortcut has its own regularly spaced row");
+    Check(p.labels.back().y + 16 == p.panelY + p.panelHeight - 32,
+          "gamepad help: controller legend stays at the bottom of the General column");
 }
 std::vector<int> g_constructionTools[11];
 int g_preparedConstruction = 0, g_constructionChooses = 0;
@@ -3475,6 +3668,7 @@ void __cdecl FakeConstructionChoose()
 const char *__cdecl FakeLongConstructionName(int group, int index)
 {
     if (group == 28 && index == 140) return "A very long building name that must fit in a narrow construction notice without hiding its counter";
+    if (group == 88 && index == 2) return "A translated construction category with a complete name that is deliberately wider than the building name together with the coin stack and its price";
     return FakeLangE(group, index);
 }
 void PrepareInformationWindows();
@@ -3514,6 +3708,7 @@ void __cdecl FakeTradeChoose()
 void TradingSelection()
 {
     namespace bs = emperor::build_selection;
+    Thunk(0x44cc50, reinterpret_cast<void *>(&FakeNoticeCost));
     Thunk(0x404880, reinterpret_cast<void *>(&FakeNavigationCancel));
     Thunk(0x53aa40, reinterpret_cast<void *>(&FakeTradeCategory));
     Thunk(0x53a760, reinterpret_cast<void *>(&FakeConstructionPrepare));
@@ -3532,7 +3727,7 @@ void TradingSelection()
     bs::StepConstruction(false, 1);
     ConstructionPainter p;
     bs::DrawNoticesForTest(p, 900, 0);
-    Check(g_tradeChooses == 1 && At<int>(0x88ebc0) == 9 && p.labels.size() == 2 &&
+    Check(g_tradeChooses == 1 && At<int>(0x88ebc0) == 9 && p.labels.size() == 3 &&
           p.labels[1].text == "28,58 - Changan", "Trading Station: only open land partner selected and city named");
     for (int i = 0; i < 4; ++i) bs::StepConstruction(false, 1);
     bs::StepConstruction(false, -1);
@@ -3548,6 +3743,7 @@ void TradingSelection()
 void ConstructionSelection()
 {
     namespace bs = emperor::build_selection;
+    Thunk(0x44cc50, reinterpret_cast<void *>(&FakeNoticeCost));
     Thunk(0x404880, reinterpret_cast<void *>(&FakeNavigationCancel));
     Thunk(0x53aa40, reinterpret_cast<void *>(&FakeConstructionCategory));
     Thunk(0x53a760, reinterpret_cast<void *>(&FakeConstructionPrepare));
@@ -3565,20 +3761,41 @@ void ConstructionSelection()
           "construction: RT+Up on Population with nothing active selects the first category building");
     ConstructionPainter painter;
     bs::DrawNoticesForTest(painter, 900, 0);
-    Check(painter.boxes == 1 && painter.top == 48 && painter.labels.size() == 2 &&
+    Check(painter.strips == 1 && painter.panels == 0 && painter.boxes == 0 && painter.frames == 0 && painter.top == 48 && painter.labels.size() == 3 &&
           painter.labels[0].font == core::options::Font::Gold && painter.labels[1].font == core::options::Font::Normal &&
-          painter.labels[0].y < painter.labels[1].y,
+          painter.labels[1].y - painter.labels[0].y == 20,
           "construction notice: top, exactly two rows, category gold above building white");
-    Check(painter.labels.size() == 2 && painter.labels[0].text == "88,0" && painter.labels[1].text == "28,2",
+    Check(painter.labels.size() == 3 && painter.labels[0].text == "88,0" && painter.labels[1].text == "28,2",
           "construction notice: native category name and original building name without a counter");
-    bool leftAligned = true;
-    for (const auto &label : painter.labels)
-        leftAligned = leftAligned && label.x == painter.left + 12;
-    Check(painter.width <= 360 && painter.width < 560 && painter.left == (900 - painter.width) / 2 && leftAligned,
-          "construction notice: compact centred box with both texts aligned left");
+    const int categoryWidth = painter.TextWidth(painter.labels[0].text.c_str(), painter.labels[0].font);
+    const int buildingWidth = painter.TextWidth(painter.labels[1].text.c_str(), painter.labels[1].font) + 36 +
+                              painter.TextWidth(painter.labels[2].text.c_str(), painter.labels[2].font);
+    Check(painter.left == (900 - painter.width) / 2 &&
+          painter.labels[0].x == painter.left + (painter.width - categoryWidth) / 2 &&
+          painter.labels[1].x == painter.left + (painter.width - buildingWidth) / 2 &&
+          painter.width == (std::max(categoryWidth, buildingWidth) + 57) / 16 * 16,
+          "construction notice: category and complete building/coins/price row centred on native strips sized to text");
+    Check(painter.labels[0].y - painter.top == 8 && painter.top + painter.height - (painter.coinY + 21) == 8 &&
+          painter.labels[0].x - painter.left >= painter.TextWidth("aaa", core::options::Font::Normal) &&
+          painter.labels[1].x - painter.left >= painter.TextWidth("aaa", core::options::Font::Normal),
+          "construction notice: half-line vertical padding and three-letter side padding surround both rows");
+    Check(g_noticeCostTool == 2 && g_noticeCostKind == 0 && painter.coins == 1 &&
+          painter.coinX == painter.labels[1].x + painter.TextWidth("28,2", core::options::Font::Normal) + 8 &&
+          painter.coinY == painter.labels[1].y - 3 && painter.labels[2].text == "120" &&
+          painter.labels[2].x == painter.coinX + 28 && painter.labels[2].y == painter.labels[1].y,
+          "construction notice: native current tool cost follows the building name and coin stack on the same row");
+    g_noticeCost = 4500;
+    ConstructionPainter repriced;
+    bs::DrawNoticesForTest(repriced, 900, 0);
+    Check(repriced.labels.back().text == "4500", "construction notice: price updates from the game without reselecting the building");
+    g_noticeCost = 0;
+    ConstructionPainter free;
+    bs::DrawNoticesForTest(free, 900, 0);
+    Check(free.coins == 1 && free.labels.back().text == "0", "construction notice: free construction shows coins and zero");
+    g_noticeCost = 120;
     ConstructionPainter expired;
     bs::DrawNoticesForTest(expired, 900, GetTickCount64() + 3000);
-    Check(expired.boxes == 0 && expired.labels.empty() && At<int>(0x88ebdc) == 2,
+    Check(expired.boxes == 0 && expired.panels == 0 && expired.strips == 0 && expired.coins == 0 && expired.labels.empty() && At<int>(0x88ebdc) == 2,
           "construction notice: disappears after three seconds without cancelling construction");
     bs::StepConstruction(false, 1);
     Check(At<int>(0x88ebdc) == 11, "construction: next still advances after the notice expires");
@@ -3591,7 +3808,7 @@ void ConstructionSelection()
     }
     ConstructionPainter second;
     bs::DrawNoticesForTest(second, 900, 0);
-    Check(second.labels.size() == 2 && second.labels[1].text == "28,11", "construction notice: selected building name has no counter");
+    Check(second.labels.size() == 3 && second.labels[1].text == "28,11", "construction notice: selected building name has no counter");
     const int firstEnd = g_constructionChooses, cancels = g_navigationCancels;
     bs::StepConstruction(false, 1);
     Check(g_constructionChooses == firstEnd && g_navigationCancels == cancels && At<int>(0x88ebdc) == 11,
@@ -3640,19 +3857,35 @@ void ConstructionSelection()
         bs::StepConstruction(false, 1);
         ConstructionPainter tool;
         bs::DrawNoticesForTest(tool, 900, 0);
-        Check(tool.labels.size() == 1 && tool.labels[0].text == expected &&
-              tool.labels[0].font == core::options::Font::Normal && tool.height == 40,
+        Check(tool.labels.size() == 2 && tool.labels[0].text == expected && tool.coins == 1 && tool.strips == 1 && tool.panels == 0 && tool.frames == 0 &&
+              tool.labels[0].font == core::options::Font::Normal && tool.height == 37 &&
+              tool.coinY - tool.top == 8 && tool.top + tool.height - (tool.coinY + 21) == 8,
               "construction notice: standalone tool uses one white game string, without category or counter");
-        Check(tool.labels.size() == 1 && tool.labels[0].x == tool.left + 12,
-              "construction notice: standalone tool text is aligned left");
+        const int toolWidth = tool.TextWidth(tool.labels[0].text.c_str(), tool.labels[0].font) + 36 +
+                              tool.TextWidth(tool.labels[1].text.c_str(), tool.labels[1].font);
+        Check(tool.labels.size() == 2 && tool.labels[0].x == tool.left + (tool.width - toolWidth) / 2,
+              "construction notice: standalone tool with coins and price is centred");
     }
     Thunk(0x5278b0, reinterpret_cast<void *>(&FakeLongConstructionName));
     g_constructionTools[2] = {140}; bs::StepConstruction(false, 1);
     ConstructionPainter narrow;
     bs::DrawNoticesForTest(narrow, 320, 0);
-    Check(narrow.labels.size() == 2 && narrow.width <= 288 && narrow.labels[1].text.ends_with("...") &&
-          narrow.TextWidth(narrow.labels[1].text.c_str(), narrow.labels[1].font) <= narrow.width - 24,
-          "construction notice: long name fits a narrow viewport without a counter");
+    Check(narrow.labels.size() == 3 && narrow.labels[1].text == FakeLongConstructionName(28, 140) &&
+          narrow.TextWidth(narrow.labels[1].text.c_str(), narrow.labels[1].font) <= narrow.width - 24 &&
+          narrow.left == (320 - narrow.width) / 2 && narrow.width > 360,
+          "construction notice: long name remains complete and expands the centred strip beyond the old width limit");
+    Check(narrow.coins == 1 && narrow.coinX >= narrow.labels[1].x + narrow.TextWidth(narrow.labels[1].text.c_str(), narrow.labels[1].font) + 8 &&
+          narrow.labels[2].x + narrow.TextWidth(narrow.labels[2].text.c_str(), narrow.labels[2].font) <= narrow.left + narrow.width - 12,
+          "construction notice: long name leaves room for the coin stack and full price inside the panel");
+    const int longCategoryWidth = narrow.TextWidth(narrow.labels[0].text.c_str(), narrow.labels[0].font);
+    const int longBuildingWidth = narrow.TextWidth(narrow.labels[1].text.c_str(), narrow.labels[1].font) + 36 +
+                                  narrow.TextWidth(narrow.labels[2].text.c_str(), narrow.labels[2].font);
+    Check(narrow.labels[0].text == FakeLongConstructionName(88, 2) && longCategoryWidth > longBuildingWidth &&
+          narrow.width == (longCategoryWidth + 57) / 16 * 16 &&
+          narrow.labels[0].x == narrow.left + (narrow.width - longCategoryWidth) / 2 &&
+          narrow.labels[1].x == narrow.left + (narrow.width - longBuildingWidth) / 2,
+          "construction notice: full long category determines strip width and both rows stay centred");
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeLangE));
     bs::OnCursorNavigated(true);
     At<int>(0x115f594) = 0;
     for (int c = 0; c < 11; ++c) At<unsigned char>(0x1312470 + c) = c == 10;
@@ -3668,7 +3901,7 @@ void ConstructionSelection()
         bs::StepConstruction(c != 0, c == 0 ? -1 : 1);
         ConstructionPainter category;
         bs::DrawNoticesForTest(category, 900, 0);
-        Check(category.labels.size() == 2 && category.labels[0].text == "88," + std::to_string(c),
+        Check(category.labels.size() == 3 && category.labels[0].text == "88," + std::to_string(c),
               "construction notice: every category uses its corresponding native translated category name");
     }
     PrepareInformationWindows();
@@ -3786,6 +4019,9 @@ void __cdecl FakeSummaryOpen()
     if (At<unsigned char>(0x1e4faa0)) At<char>(0x10de045) = 8;
 }
 void __cdecl FakeMapOpen() { ++g_mapOpens; At<char>(0x10de045) = 0x14; }
+int g_goalsOpens = 0, g_messagesOpens = 0;
+void __cdecl FakeGoalsOpen() { ++g_goalsOpens; At<char>(0x10de045) = 0x3b; }
+void __cdecl FakeMessagesOpen() { ++g_messagesOpens; At<char>(0x10de045) = 0x11; }
 void OverviewShortcuts()
 {
     namespace bs = emperor::build_selection;
@@ -3813,6 +4049,22 @@ void OverviewShortcuts()
     At<unsigned char>(0x10de06c) = 0; At<int>(0x88ec38) = 1;
     bs::OpenOverview(false); bs::OpenOverview(true);
     Check(g_mapOpens == 2 && g_summaryOpens == 2, "overview: dragging and editor are left alone");
+    Thunk(0x42f380, reinterpret_cast<void *>(&FakeGoalsOpen));
+    Thunk(0x405640, reinterpret_cast<void *>(&FakeMessagesOpen));
+    At<int>(0x88ec38) = 0; At<char>(0x10de045) = 1; At<int>(0x88ebdc) = 22;
+    bs::OpenCityDialog(false);
+    Check(g_goalsOpens == 1 && At<char>(0x10de045) == 0x3b && At<int>(0x88ebdc) == 0,
+          "goals: cancels construction and invokes native mission goals");
+    bs::OpenCityDialog(false); bs::OpenCityDialog(true);
+    Check(g_goalsOpens == 1 && g_messagesOpens == 0, "goals: open dialog is preserved");
+    At<char>(0x10de045) = 7; bs::OpenCityDialog(true);
+    Check(g_messagesOpens == 1 && At<char>(0x10de045) == 0x11, "messages: native list opens from ministry report");
+    bs::OpenCityDialog(true);
+    At<char>(0x10de045) = 1; At<unsigned char>(0x10de06c) = 1;
+    bs::OpenCityDialog(false); bs::OpenCityDialog(true);
+    At<unsigned char>(0x10de06c) = 0; At<int>(0x88ec38) = 1;
+    bs::OpenCityDialog(false); bs::OpenCityDialog(true);
+    Check(g_goalsOpens == 1 && g_messagesOpens == 1, "goals/messages: existing dialogs, dragging and editor ignore shortcuts");
 }
 int g_informationOpens = 0, g_informationParam = -1, g_informationToggle = -1;
 int g_populationViewChanges = 0, g_commerceViewChanges = 0;
@@ -3852,6 +4104,43 @@ void PrepareInformationWindows()
     Thunk(0x406e50, reinterpret_cast<void *>(&FakePopulationView));
     Thunk(0x406e80, reinterpret_cast<void *>(&FakeCommerceView));
 }
+void MinistryShortcuts()
+{
+    namespace bs = emperor::build_selection;
+    PrepareInformationWindows();
+    At<char>(0x10de045) = 1; At<int>(0x115f594) = 0;
+    At<int>(0x88ebdc) = 22; At<int>(0x10c6f60) = 123; At<unsigned char>(0x8157dc) = 1;
+    bs::OpenInformation(7);
+    Check(At<char>(0x10de045) == 7 && At<int>(0x115f594) == 7 && At<int>(0x88ec40) == 11 &&
+          g_informationOpens == 1 && At<int>(0x88ebdc) == 0 && g_informationToggle == 0 && At<int>(0x10c6f60) == 123,
+          "LT+A: opens native Religion, cancels placement and restores the callback parameter");
+    bs::OpenInformation(7);
+    Check(g_informationOpens == 1 && At<char>(0x10de045) == 7,
+          "LT+A: Religion already open is preserved instead of toggled closed");
+    bs::OpenInformation(2);
+    Check(At<int>(0x115f594) == 2 && At<int>(0x88ec40) == 1 && g_informationOpens == 2,
+          "LT+Y: directly opens the native workforce allocation report");
+    At<unsigned char>(0x88f1c8) = 1;
+    bs::OpenInformation(3);
+    Check(At<int>(0x115f594) == 3 && At<int>(0x88ec40) == 6 && !At<unsigned char>(0x88f1c8) && g_informationOpens == 3,
+          "LT+X: directly opens Commerce on its Commodities view");
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 3 && At<unsigned char>(0x88f1c8),
+          "ministry shortcut: normal LT+D-pad cycling continues from the selected report");
+    const int opens = g_informationOpens;
+    At<unsigned char>(0x1312477) = 0;
+    bs::OpenInformation(7);
+    Check(g_informationOpens == opens && At<int>(0x115f594) == 3,
+          "ministry shortcut: mission-locked Religion leaves the current report intact");
+    At<unsigned char>(0x1312477) = 1;
+    At<char>(0x10de045) = 9; bs::OpenInformation(7);
+    At<char>(0x10de045) = 1; At<unsigned char>(0x10de06c) = 1; bs::OpenInformation(2);
+    At<unsigned char>(0x10de06c) = 0; At<int>(0x88ec38) = 1; bs::OpenInformation(3);
+    At<int>(0x88ec38) = 0; core::ui::g_open = true; bs::OpenInformation(7); core::ui::g_open = false;
+    bs::OpenInformation(-1); bs::OpenInformation(11);
+    Check(g_informationOpens == opens, "ministry shortcuts: dialogs, dragging, editor, debug panel and invalid categories are ignored");
+}
+
 void InformationSubviews()
 {
     namespace bs = emperor::build_selection;
@@ -3999,8 +4288,12 @@ const Scenario kScenarios[] = {
     {"overlay_shortcuts", &OverlayShortcuts},
     {"overview_shortcuts", &OverviewShortcuts},
     {"information_windows", &InformationWindows},
+    {"ministry_shortcuts", &MinistryShortcuts},
+    {"religion_portrait_navigation", &ReligionPortraitNavigation},
     {"navigation_layouts", &NavigationLayouts},
+    {"build_list_navigation", &BuildListNavigation},
     {"gamepad_help", &GamepadHelp},
+    {"construction_background", &ConstructionBackground},
     {"trading_selection", &TradingSelection},
     {"smoke_actions", &SmokeActions},
     {"render_ok", &RenderOk},       {"render_fault", &RenderFault},

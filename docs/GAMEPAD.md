@@ -27,6 +27,9 @@ Pressing beyond an endpoint activates that endpoint if no tool is active, or rec
 already active. Existing placement variants are retained when only recalling the same endpoint.
 Endpoint categories without available buildings are skipped. Category names use the game's category labels
 (text group 88), including their installed translations, rather than the build-button tooltips.
+Construction notices use native building-menu strips without an outer frame. The category and the building name
+with coins and its current native cost are centred. Names stay complete; the wider row determines the strip width.
+Each strip keeps half a line of vertical padding and about three letters of space on either side.
 RT uses hysteresis (140 to engage, below 90 to release, on a 0..255 scale).
 Buttons X/Y/B fire only when newly pressed with RT held. Release the controls after connecting a controller,
 switching focus, or closing a dialog. Commands are ignored outside the city and while dragging a placement.
@@ -34,7 +37,9 @@ switching focus, or closing a dialog. Commands are ignored outside the city and 
 | Basic control | Action |
 | --- | --- |
 | Click Menu (Start) | Esc, including native dialogs and Yongle menus |
-| Hold Menu for 2 seconds | Open the gamepad guide |
+| Hold Menu for 1 second | Open the gamepad guide |
+| LT + Menu | Open mission goals |
+| RB | Open Messages |
 | View (Back) | Open City Summary |
 | LT + View | Open the China map |
 | Left stick click | Toggle the current overlay, like Space |
@@ -55,6 +60,9 @@ switching focus, or closing a dialog. Commands are ignored outside the city and 
 | X or RT + A | Pick the building under the cursor for construction |
 | Y | Rotate the selected placement as R does; RT+Y still selects a roadblock |
 | LT + D-pad Up / Down | Open ministry information, then cycle previous / next report |
+| LT + A | Open the Ministry of Religion |
+| LT + X | Open the Ministry of Commerce |
+| LT + Y | Open the Ministry of Workforce |
 
 With `[gameplay] drag_scroll = on`, place the pointer over the city, hold both triggers and move
 the left stick to drag the map. The triggers hold the middle mouse button until either is released.
@@ -72,7 +80,12 @@ In supported lists, D-pad Up/Down moves one entry at a time and scrolls the next
 Empty slots in the emperor and saved game lists are skipped. At the first or last entry, the D-pad
 can move to controls outside the list. The same row navigation works in scrolling Yongle settings.
 In ministry tables, Up/Down follows the current column and scrolls one row at the edge.
+The visible god portraits in the Ministry of Religion can also be reached with D-pad directions,
+with the cursor aimed at each portrait's centre. Mouse and stick movement remain available.
 From the last commodity, Down can reach View Traders. Use View Commodities to return.
+Opening a construction group (such as crops) with the gamepad moves the pointer to the centre of the first
+available entry once the opening click is released. Opening it with the mouse leaves the pointer in place.
+D-pad navigation also targets the centre of each row in these lists.
 
 In dialogs, the right stick sends wheel input even when the pointer is outside the list.
 Holding it repeats after 350 ms, then every 180 ms. Centre the stick after closing a dialog to resume panning.
@@ -109,7 +122,7 @@ Left-stick click toggles once per press through the same native handler as Space
 only act in the city, without dragging or open dialogs. Both triggers keep building selection; releasing
 a trigger first cannot fall through to overlay cycling or ordinary D-pad navigation.
 The debug panel does not participate in navigation.
-A short Menu press sends Esc on release. Holding Menu for two seconds replaces the Yongle pause menu
+A short Menu press sends Esc on release. Holding Menu for one second replaces the Yongle pause menu
 with a guide to basic controls, RT construction and LT city management. Tap Menu or B to close the guide.
 View and LT+View use the checked native sidebar callbacks, cancel active placement, and leave unrelated
 dialogs and dragging alone. Neither repeats while held. LT+View can also leave the visible City Summary.

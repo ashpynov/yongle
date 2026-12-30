@@ -54,11 +54,18 @@ const Site kCommerceObject{"gamepad_commerce_object", 0x4081f0, {0xb8, 0x90, 0xf
 const Site kCommerceViewState{"gamepad_commerce_view_state", 0x40b398, {0x8a, 0x46, 0x38, 0x8b, 0x4c, 0x24, 0x08, 0x84}};
 // Sidebar's City Summary button (0x855820); its object draws 0x5d8de0 via 0x5d7a10.
 const Site kSummary{"gamepad_city_summary", 0x53a4a0, {0x56, 0xe8, 0x2a, 0xd5, 0x09, 0x00, 0x8b, 0xf0}};
+// Native mission-goals menu callback checks objectives, then opens the goals object.
+const Site kMissionGoals{"gamepad_mission_goals", 0x42f380, {0xb9, 0xa8, 0x4b, 0x2a, 0x01, 0xe8, 0x16, 0xc3}};
+// Messages sidebar callback (0x855870) jumps to the native message-list setup.
+const Site kMessages{"gamepad_messages", 0x405640, {0xe9, 0xfb, 0x1c, 0x14, 0x00, 0x90, 0x90, 0x90}};
+const Site kMessagesOpen{"gamepad_messages_open", 0x547340, {0xe8, 0xfb, 0x00, 0x00, 0x00, 0xa1, 0x14, 0xe0}};
 const Site kChinaMap{"gamepad_china_map", 0x406c40, {0xa1, 0x38, 0xec, 0x88, 0x00, 0xc7, 0x05, 0xcc}};
 const Site kMapToCity{"gamepad_map_to_city", 0x406cc0, {0x83, 0x3d, 0x38, 0xec, 0x88, 0x00, 0x01, 0x75}};
 // Original WM_CHAR overlay shortcuts call this with (sidebar category, overlay ID).
 const Site kOverlayHotkey{"gamepad_overlay_hotkey", 0x4765f0, {0x56, 0x8b, 0x74, 0x24, 0x08, 0x8a, 0x86, 0x70}};
 const Site kOverlayToggle{"gamepad_overlay_toggle", 0x53a380, {0xa1, 0x94, 0xf5, 0x15, 0x01, 0x33, 0xd2, 0x8b}};
+// build_submenu_draw (5b728c/5b73a9): cost(tool, 0), including the game's cost modifiers.
+const Site kBuildCost{"gamepad_build_cost", 0x44cc50, {0x8b, 0x4c, 0x24, 0x04, 0x8b, 0x54, 0x24, 0x08}};
 using Void_fn = void(__cdecl *)();
 using Category_fn = void(__cdecl *)(int);
 using Child_fn = int(__cdecl *)(int);
@@ -89,6 +96,7 @@ bool g_attached = false, g_on = true, g_visible = false;
 bool g_pickReady = false, g_pickPending = false;
 bool g_informationReady = false;
 bool g_summaryReady = false, g_mapReady = false;
+bool g_goalsReady = false, g_messagesReady = false;
 bool g_mapBackReady = false;
 bool g_overlayReady = false;
 std::string g_overlayName;
@@ -185,6 +193,8 @@ void FireCommand(void *p)
     }
     case gp::Command::CitySummary: if (g_summaryReady) OpenOverview(false); return;
     case gp::Command::ChinaMap: if (g_mapReady && g_summaryReady) OpenOverview(true); return;
+    case gp::Command::MissionGoals: if (g_goalsReady) OpenCityDialog(false); return;
+    case gp::Command::Messages: if (g_messagesReady) OpenCityDialog(true); return;
     case gp::Command::ToggleOverlay: if (g_overlayReady) StepOverlay(0); return;
     case gp::Command::OverlayPrevious: if (g_overlayReady) StepOverlay(-1); return;
     case gp::Command::OverlayNext: if (g_overlayReady) StepOverlay(1); return;
@@ -194,6 +204,9 @@ void FireCommand(void *p)
     case gp::Command::NavRight: Navigate(1, 0); return;
     case gp::Command::InformationPrevious: if (g_informationReady) StepInformation(-1); return;
     case gp::Command::InformationNext: if (g_informationReady) StepInformation(1); return;
+    case gp::Command::MinistryReligion: if (g_informationReady) OpenInformation(7); return;
+    case gp::Command::MinistryWorkforce: if (g_informationReady) OpenInformation(2); return;
+    case gp::Command::MinistryCommerce: if (g_informationReady) OpenInformation(3); return;
     default: break;
     }
     if ((*kScreen != 1 && *kScreen != 7) || *kEditor != 0 || core::ui::IsOpen() || emperor::options_window::IsOpen()) return;
@@ -372,7 +385,7 @@ void Shortcut(int menu, int slot, int tool)
     if (Select(bc::Entry{menu, slot, tool})) g_index = -1;
 }
 
-struct InformationCall { int delta; core::diag::Restore &restore; };
+struct InformationCall { int delta; core::diag::Restore &restore; int category = -1; };
 int InformationPanel(int category) { return *core::site::At<int>(kInformationMap.address + category * 4); }
 int InformationViewCount(int category) { return category == 0 || category == 3 ? 2 : 1; }
 int InformationView(int category)
@@ -399,7 +412,8 @@ void RememberReport()
 void Information(void *data)
 {
     auto &call = *static_cast<InformationCall *>(data);
-    if ((call.delta != -1 && call.delta != 1) || (*kScreen != 1 && *kScreen != 7) || *kEditor != 0 ||
+    const bool direct = call.category >= 0;
+    if ((direct ? call.category > 10 : (call.delta != -1 && call.delta != 1)) || (*kScreen != 1 && *kScreen != 7) || *kEditor != 0 ||
         *kLeftHeld || core::ui::IsOpen() || emperor::options_window::IsOpen()) return;
     const bool open = *kScreen == 7;
     int start = std::clamp(static_cast<int>(*kCategoryIndex), 0, 10);
@@ -407,13 +421,14 @@ void Information(void *data)
         const int panel = InformationPanel(c);
         return panel > 0 && panel <= 13 && *core::site::At<unsigned char>(kCategories + c);
     };
+    if (direct && !available(call.category)) return;
     RememberReport();
     if (g_reportCategory >= 0 && available(g_reportCategory)) start = g_reportCategory;
     // Subviews sit next to their parent report. Read native state so mouse-selected views participate too.
     const int currentView = InformationView(start);
-    int category = -1;
+    int category = direct ? call.category : -1;
     const int nextView = currentView + call.delta;
-    if (open && available(start) && nextView >= 0 && nextView < InformationViewCount(start)) category = start;
+    if (!direct && open && available(start) && nextView >= 0 && nextView < InformationViewCount(start)) category = start;
     if (category < 0) for (int c = start + (open ? call.delta : 0); c >= 0 && c < 11; c += call.delta)
         if (available(c)) { category = c; break; }
     if (category < 0) {
@@ -422,10 +437,10 @@ void Information(void *data)
     }
     if (category < 0) return;
     const int panel = InformationPanel(category);
-    const int view = !open && category == g_reportCategory ? g_reportView
+    const int view = direct ? 0 : !open && category == g_reportCategory ? g_reportView
                    : open && category == start ? std::clamp(nextView, 0, InformationViewCount(category) - 1)
                    : open && call.delta < 0 ? InformationViewCount(category) - 1 : 0;
-    if (open && category == start && *kInformationPanel == panel) {
+    if (open && (direct || category == start) && *kInformationPanel == panel) {
         SelectInformationView(category, view);
         RememberReport();
         *kRedraw = 1;
@@ -532,20 +547,35 @@ void PaintNotices(co::Painter &p, int right, ULONGLONG now)
     const bool standalone = g_actualTool == 22 || g_actualTool == 23 || g_actualTool == 126;
     const bool hasCategory = !standalone && g_category >= 0 && g_category < 11 &&
                              g_index >= 0 && g_index < static_cast<int>(g_entries.size());
-    const int maxWidth = std::min(360, right - 32);
     std::string category;
     if (hasCategory) {
         // Same category names as the native sidebar (Population..Monuments), not button tooltips.
         category = emperor::options_original::GameText(88, g_category);
-        category = Fit(p, category, maxWidth - 24, co::Font::Gold);
     }
-    const auto name = Fit(p, g_name, maxWidth - 24, co::Font::Normal);
-    const int contentWidth = std::max(p.TextWidth(category.c_str(), co::Font::Gold), p.TextWidth(name.c_str(), co::Font::Normal));
-    const int width = std::clamp(contentWidth + 24, std::min(160, maxWidth), maxWidth);
+    const int cost = std::max(0, Function<int(__cdecl *)(int, int)>(kBuildCost)(g_actualTool, 0));
+    const auto price = std::to_string(cost);
+    constexpr int coinWidth = 24, nameGap = 8, priceGap = 4;
+    const int priceWidth = nameGap + coinWidth + priceGap + p.TextWidth(price.c_str(), co::Font::Normal);
+    const int nameWidth = p.TextWidth(g_name.c_str(), co::Font::Normal);
+    const int categoryWidth = p.TextWidth(category.c_str(), co::Font::Gold);
+    const int rowWidth = nameWidth + priceWidth;
+    // Native menu strips have 16-pixel end/middle pieces. Keep all text and
+    // size to the longer row, rounding up so the complete strip covers it.
+    const int horizontalPadding = p.TextWidth("aaa", co::Font::Normal);
+    constexpr int verticalPadding = 8, coinHeight = 21;
+    constexpr int lineSpacing = 20;
+    const int height = verticalPadding * 2 + coinHeight + (hasCategory ? lineSpacing - 3 : 0);
+    const int width = (std::max(categoryWidth, rowWidth) + horizontalPadding * 2 + 15) / 16 * 16;
     const int x = (right - width) / 2;
-    p.Inset(x, 48, width, hasCategory ? 64 : 40);
-    if (hasCategory) p.Text(category.c_str(), x + 12, 58, co::Font::Gold);
-    p.Text(name.c_str(), x + 12, hasCategory ? 84 : 58, co::Font::Normal);
+    p.Strip(x, 48, width, height);
+    if (hasCategory) {
+        p.Text(category.c_str(), x + (width - categoryWidth) / 2, 48 + verticalPadding, co::Font::Gold);
+    }
+    const int nameY = 48 + verticalPadding + (hasCategory ? lineSpacing : 3), nameX = x + (width - rowWidth) / 2;
+    p.Text(g_name.c_str(), nameX, nameY, co::Font::Normal);
+    const int coinX = nameX + nameWidth + nameGap;
+    p.Coins(coinX, nameY - 3);
+    p.Text(price.c_str(), coinX + coinWidth + priceGap, nameY, co::Font::Normal);
 }
 void Draw(void *context)
 {
@@ -569,7 +599,7 @@ void RegisterSettings()
 {
     using namespace core::settings;
     const int i = Register(Item{"input", "gamepad", "Gamepad controls",
-        "Use your gamepad to control game. Press Menu for 2 seconds to see all controls.",
+        "Use your gamepad to control game. Hold Menu for 1 second to see all controls.",
         Type::Bool, "on", Effect::Live, true, true, 0, 0, 0, nullptr, nullptr, nullptr, 0});
     OnChange(i, [](int, const char *value, bool) { g_on = std::strcmp(value, "off") != 0; g_chords.Reset(); gp::ResetControls(); return true; });
 }
@@ -577,7 +607,7 @@ bool Attach()
 {
     if (!emperor::options_window::HasPainter()) return false;
     for (const Site *s : {&kCategory, &kChoose, &kCancel, &kChild, &kRefresh, &kPrepare,
-                          &kTradeOpen, &kTradeKind, &kTradeCity, &kCityName}) {
+                          &kTradeOpen, &kTradeKind, &kTradeCity, &kCityName, &kBuildCost}) {
         if (!Matches(*s)) {
             core_log("emperor: gamepad: not attached: %s at 0x%lx does not match", s->name, static_cast<unsigned long>(s->address));
             return false;
@@ -595,6 +625,9 @@ bool Attach()
     g_informationReady = Matches(kOpenInformation) && Matches(kInformationMap) && Matches(kPopulationView) &&
                          Matches(kCommerceView) && Matches(kCommerceObject) && Matches(kCommerceViewState);
     g_summaryReady = Matches(kSummary);
+    g_goalsReady = Matches(kMissionGoals);
+    g_messagesReady = Matches(kMessages) && Matches(kMessagesOpen);
+    if (!g_goalsReady || !g_messagesReady) core_log("emperor: gamepad goals/messages shortcuts partially disabled: native sites do not match");
     g_mapReady = Matches(kChinaMap);
     g_mapBackReady = Matches(kMapToCity);
     if (!g_mapBackReady) core_log("emperor: gamepad B map return disabled: native site does not match");
@@ -623,6 +656,7 @@ void OnPresent(unsigned long caller)
 }
 void AfterLoop()
 {
+    emperor::navigation::AfterGamePass(Enabled() && gp::CurrentState().connected);
     if (!g_pickPending) return;
     g_pickPending = false;
     if (g_attached && core::diag::Enabled(g_feature)) {
@@ -650,6 +684,13 @@ void StepInformation(int delta)
     InformationCall call{delta, restore};
     core::diag::Guarded(g_feature, &Information, &call, &restore);
 }
+void OpenInformation(int category)
+{
+    if (category < 0 || category > 10) return;
+    core::diag::Restore restore;
+    InformationCall call{0, restore, category};
+    core::diag::Guarded(g_feature, &Information, &call, &restore);
+}
 void StepConstruction(bool category, int delta)
 {
     struct Call { bool category; int delta; } call{category, delta};
@@ -675,6 +716,19 @@ void StepConstruction(bool category, int delta)
 void DrawNoticesForTest(co::Painter &painter, int right, unsigned long long now)
 {
     PaintNotices(painter, right, now);
+}
+void OpenCityDialog(bool messages)
+{
+    core::diag::Guarded(g_feature, [](void *data) {
+        const bool messages = *static_cast<bool *>(data);
+        if ((*kScreen != 1 && *kScreen != 7) || *kEditor != 0 || *kLeftHeld ||
+            core::ui::IsOpen() || emperor::options_window::IsOpen()) return;
+        Remember();
+        Function<Void_fn>(kCancel)();
+        g_pickPending = false;
+        Hide();
+        Function<Void_fn>(messages ? kMessages : kMissionGoals)();
+    }, &messages);
 }
 void OpenOverview(bool map)
 {

@@ -1172,6 +1172,8 @@ void GamepadKey(unsigned vk, bool down)
 
 LRESULT CALLBACK SubclassProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
 {
+    if (hwnd == g_hwnd && (m == WM_LBUTTONDOWN || m == WM_LBUTTONUP || m == WM_LBUTTONDBLCLK))
+        core::input::gamepad::ObserveLeftButton(m != WM_LBUTTONUP, static_cast<std::uintptr_t>(GetMessageExtraInfo()));
     if (hwnd == g_hwnd && m == WM_NCDESTROY) core::input::gamepad::SetWindow(nullptr, nullptr);
     // The main menu may keep drawing WM_PAINT instead of entering the city loop or dispatching a low-priority timer.
     if (hwnd == g_hwnd && m == WM_PAINT) core::input::gamepad::Update();

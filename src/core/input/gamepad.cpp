@@ -30,6 +30,7 @@ const Context *g_context = nullptr;
 Controls g_controls;
 State g_state;
 unsigned g_mouse = 0, g_arrows = 0;
+std::uint64_t g_leftClickSerial = 0, g_leftClickToken = 0;
 bool g_primaryHeld = false, g_primaryRight = false;
 bool g_secondaryHeld = false, g_secondaryConsumed = false;
 std::uint64_t g_arrowRepeat[4]{};
@@ -182,9 +183,13 @@ Resolved ResolveDefault(unsigned buttons, bool rt, bool lt)
         {X, true, Command::Road}, {Y, true, Command::Roadblock}, {B, true, Command::Clear},
         {LB, false, Command::Pause}, {LB, false, Command::Slower, true},
         {RB, false, Command::Faster, true}, {X, false, Command::Pick},
+        {RB, false, Command::Messages},
         {A, true, Command::Pick},
+        {A, false, Command::MinistryReligion, true},
+        {Y, false, Command::MinistryWorkforce, true}, {X, false, Command::MinistryCommerce, true},
         {Y, false, Command::Rotate},
         {Menu, false, Command::Escape}, {View, false, Command::CitySummary},
+        {Menu, false, Command::MissionGoals, true},
         {View, false, Command::ChinaMap, true},
         {LeftStick, false, Command::ToggleOverlay},
         {RightStick, false, Command::MapNorth, true},
@@ -192,9 +197,10 @@ Resolved ResolveDefault(unsigned buttons, bool rt, bool lt)
         {Left, false, Command::NavLeft}, {Right, false, Command::NavRight},
         {Up, false, Command::InformationPrevious, true}, {Down, false, Command::InformationNext, true},
         {Left, false, Command::OverlayPrevious, true}, {Right, false, Command::OverlayNext, true},
-        // Both triggers retain RT actions on the D-pad.
+        // Both triggers retain RT construction actions.
         {Up, true, Command::CategoryPrevious, true}, {Down, true, Command::CategoryNext, true},
         {Left, true, Command::BuildingPrevious, true}, {Right, true, Command::BuildingNext, true},
+        {A, true, Command::Pick, true}, {X, true, Command::Road, true}, {Y, true, Command::Roadblock, true},
     };
     return Resolve(bindings, buttons, rt, lt);
 }
@@ -202,7 +208,8 @@ Resolved ResolveDefault(unsigned buttons, bool rt, bool lt)
 void Controls::Reset()
 {
     armed_ = trigger_ = leftTrigger_ = rightBlocked_ = false;
-    blocked_ = arrows_ = previousActions_ = speed_ = navigation_ = 0;
+    arrows_ = 0;
+    blocked_ = previousActions_ = speed_ = navigation_ = 0;
     last_ = wheelAt_ = speedAt_ = navigationAt_ = 0;
     wheel_ = turn_ = 0;
     helpAt_ = 0;
@@ -225,33 +232,36 @@ Frame Controls::Update(const State &s, bool allowed, bool scrollAllowed, std::ui
     const auto resolved = ResolveDefault(s.buttons, trigger_, leftTrigger_);
     blocked_ &= resolved.held;
     blocked_ |= resolved.suppressed;
-    const unsigned active = resolved.actions & ~blocked_;
+    const ActionMask active = resolved.actions & ~blocked_;
     Frame out;
     if (trigger_ && leftTrigger_) out.mouse |= MiddleMouse;
     if (active & Action(Command::LeftMouse)) out.mouse |= LeftMouse;
     if (active & Action(Command::RightMouse)) out.mouse |= RightMouse;
-    constexpr unsigned navMask = Action(Command::NavUp) | Action(Command::NavDown) | Action(Command::NavLeft) | Action(Command::NavRight) |
+    constexpr ActionMask navMask = Action(Command::NavUp) | Action(Command::NavDown) | Action(Command::NavLeft) | Action(Command::NavRight) |
                                  Action(Command::InformationPrevious) | Action(Command::InformationNext) |
                                  Action(Command::OverlayPrevious) | Action(Command::OverlayNext);
-    constexpr unsigned events = Action(Command::Pause) | Action(Command::Slower) | Action(Command::Faster) | Action(Command::Pick) | Action(Command::Rotate) | navMask |
-                                Action(Command::MapNorth) | Action(Command::CitySummary) | Action(Command::ChinaMap) | Action(Command::ToggleOverlay);
+    constexpr ActionMask events = Action(Command::Pause) | Action(Command::Slower) | Action(Command::Faster) | Action(Command::Pick) | Action(Command::Rotate) | navMask |
+                                Action(Command::MapNorth) | Action(Command::CitySummary) | Action(Command::ChinaMap) | Action(Command::ToggleOverlay) |
+                                Action(Command::MissionGoals) | Action(Command::Messages) |
+                                Action(Command::MinistryReligion) | Action(Command::MinistryWorkforce) | Action(Command::MinistryCommerce);
     out.events = active & ~previousActions_ & events;
     // Defer Escape until release so a long press never dismisses a native dialog.
-    const unsigned menu = Action(Command::Escape);
-    if ((active & menu) && !(previousActions_ & menu)) helpAt_ = now + 2000;
+    const ActionMask menu = Action(Command::Escape);
+    if (resolved.suppressed & menu) helpAt_ = 0;
+    if ((active & menu) && !(previousActions_ & menu)) helpAt_ = now + 1000;
     if (helpAt_ && (now >= helpAt_ || !(active & menu))) {
         out.events |= Action(now >= helpAt_ ? Command::GamepadHelp : Command::Escape);
         helpAt_ = 0;
     }
     previousActions_ = active;
-    const unsigned speed = active & (Action(Command::Slower) | Action(Command::Faster));
+    const ActionMask speed = active & (Action(Command::Slower) | Action(Command::Faster));
     if (!std::has_single_bit(speed)) {
         speed_ = 0;
         out.events &= ~(Action(Command::Slower) | Action(Command::Faster));
     }
     else if (speed_ != speed) { speed_ = speed; out.events |= speed; speedAt_ = now + 350; }
     else if (now >= speedAt_) { out.events |= speed; speedAt_ = now + 180; }
-    const unsigned navigation = active & navMask;
+    const ActionMask navigation = active & navMask;
     if (!std::has_single_bit(navigation)) { navigation_ = 0; out.events &= ~navMask; }
     else if (navigation_ != navigation) { navigation_ = navigation; out.events |= navigation; navigationAt_ = now + 350; }
     else if (now >= navigationAt_) { out.events |= navigation; navigationAt_ = now + 180; }
@@ -328,7 +338,7 @@ Command Chords::Update(const State &s, bool allowed, std::uint64_t now)
     const unsigned face = buttons & (X | Y | B);
     if (face != 0) {
         direction_ = 0;
-        const unsigned actions = resolved.actions & (Action(Command::Road) | Action(Command::Roadblock) | Action(Command::Clear));
+        const ActionMask actions = resolved.actions & (Action(Command::Road) | Action(Command::Roadblock) | Action(Command::Clear));
         if (std::has_single_bit(actions) && (pressed & face)) {
             return static_cast<Command>(std::countr_zero(actions));
         }
@@ -359,6 +369,7 @@ void MouseButtons(unsigned wanted)
         if ((g_mouse & button) == (wanted & button)) continue;
         INPUT input{};
         input.type = INPUT_MOUSE;
+        input.mi.dwExtraInfo = kMouseInputTag;
         const bool down = (wanted & button) != 0;
         input.mi.dwFlags = button == LeftMouse ? (down ? MOUSEEVENTF_LEFTDOWN : MOUSEEVENTF_LEFTUP)
                          : button == RightMouse ? (down ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_RIGHTUP)
@@ -411,6 +422,7 @@ void CALLBACK Timer(HWND, UINT, UINT_PTR, DWORD) { Update(); }
 
 void ResetControls()
 {
+    g_leftClickToken = 0;
     g_controls.Reset();
     g_state = {};
     g_carryX = g_carryY = 0;
@@ -476,7 +488,7 @@ void Update()
             }
         }
         if (g_context->command) {
-            unsigned events = frame.events;
+            ActionMask events = frame.events;
             while (events) {
                 const int action = std::countr_zero(events);
                 events &= events - 1;
@@ -487,6 +499,12 @@ void Update()
     g_updating = false;
 }
 State CurrentState() { return g_state; }
+void ObserveLeftButton(bool down, std::uintptr_t extraInfo)
+{
+    if (extraInfo != kMouseInputTag) g_leftClickToken = 0;
+    else if (down) g_leftClickToken = ++g_leftClickSerial;
+}
+std::uint64_t LeftClickToken() { return g_leftClickToken; }
 bool Held(unsigned vk)
 {
     switch (vk) {

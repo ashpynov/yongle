@@ -2,6 +2,7 @@
 
 #include "core/diag/guard.h"
 #include "core/display/virtual_display.h"
+#include "core/input/gamepad.h"
 #include "core/input/navigation.h"
 #include "core/log.h"
 #include "core/options/options_host.h"
@@ -26,6 +27,8 @@ const Site kText{"navigation_text_buttons", 0x44a710, {0x8b, 0x44, 0x24, 0x10, 0
 const Site kTextHover{"navigation_text_hover", 0x44a830, {0x8b, 0x44, 0x24, 0x10, 0x53, 0x55, 0x33, 0xc9}};
 const Site kReportHit{"navigation_report_hit", 0x5c0e10, {0x0f, 0xbf, 0x91, 0x44, 0x01, 0x00, 0x00, 0x8b}};
 const Site kReportList{"navigation_report_list", 0x5c0800, {0x57, 0x8b, 0xf9, 0xe8, 0xf8, 0xce, 0xe7, 0xff}};
+const Site kBuildInput{"navigation_build_list", 0x402780, {0x51, 0xa1, 0x0c, 0x8e, 0x3f, 0x01, 0x8b, 0x15}};
+const Site kReligionPortraits{"navigation_religion_portraits", 0x5a9d80, {0x83, 0xec, 0x34, 0x53, 0x55, 0x56, 0x57, 0x8b}};
 const Site kImageInput{"navigation_image_input", 0x44a170, {0x53, 0x55, 0x8b, 0x6c, 0x24, 0x18, 0x33, 0xdb}};
 const Site kMenuBar{"navigation_menu_bar", 0x449720, {0x57, 0x8b, 0x7c, 0x24, 0x08, 0x8b, 0x4c, 0x24}};
 const Site kImageId{"navigation_image_id", 0x408170, {0x56, 0x57, 0x8b, 0x7c, 0x24, 0x0c, 0x8b, 0xc7}};
@@ -35,6 +38,10 @@ const Var<unsigned char> kScreen{0x10de045}, kLeftHeld{0x10de06c};
 const Var<int> kWidth{0x10de01c}, kHeight{0x10de018}, kCategory{0x115f594}, kMenu{0xa59a08};
 const Var<int> kInfo{0x1312b1c}, kDialogX{0x10de014}, kDialogY{0x10de010};
 const Var<DWORD> kDropdown{0xa59a48};
+const Var<int> kBuildCount{0xa59a0c}, kBuildTop{0xa59a04};
+const Var<int> kSidebarX{0x13f8e0c}, kNoSidebar{0x13f8e20}, kViewRight{0x13f8e08};
+const Var<int> kEditor{0x88ec38}, kSidebarWidth{0x115f52c};
+constexpr DWORD kBuildRows = 0x81b708;
 core::diag::Feature g_feature{"gamepad cursor navigation (games/emperor/navigation)"};
 bool g_attached = false;
 using Images_fn = void(__cdecl *)(int, int, void *, int);
@@ -48,6 +55,10 @@ using ReportList_fn = void(__fastcall *)(void *, void *);
 ReportHit_fn o_ReportHit = nullptr;
 ReportList_fn o_ReportList = nullptr;
 Text_fn o_ImageInput = nullptr;
+using BuildInput_fn = int(__cdecl *)();
+BuildInput_fn o_BuildInput = nullptr;
+using ReligionPortraits_fn = void(__fastcall *)(void *, void *);
+ReligionPortraits_fn o_ReligionPortraits = nullptr;
 MenuBar_fn o_MenuBar = nullptr;
 
 // The game can keep a static menu's picture for many frames. Retain its drawn buttons
@@ -62,6 +73,8 @@ std::vector<nav::Target> g_overlay;
 std::array<int, 12> g_context{};
 bool g_haveContext = false;
 bool g_refreshReport = false;
+bool g_focusBuild = false;
+std::uint64_t g_buildClick = 0;
 
 // Ministry grids use independent image buttons for each cell. Keep a snapshot,
 // never dereference a cached list pointer after a report may have been rebuilt.
@@ -166,6 +179,14 @@ void Context(bool capturing = false)
         g_groups.clear();
         g_grids.clear();
         g_scroll = {};
+        const bool openedBuild = *kScreen == 6 && (!g_haveContext || g_context[0] != 6 ||
+                                                  g_context[3] != *kCategory || g_context[4] != *kMenu);
+        if (openedBuild) {
+            const auto click = core::input::gamepad::LeftClickToken();
+            g_focusBuild = click && click != g_buildClick && !oh::IsOpen();
+            g_buildClick = click;
+        }
+        else if (*kScreen != 6 || oh::IsOpen()) g_focusBuild = false;
         g_context = context;
         g_haveContext = true;
     }
@@ -199,6 +220,8 @@ void CaptureNow(void *data)
 {
     const auto &c = *static_cast<Capture *>(data);
     if (!c.table || c.count < 0 || c.count > 256 || oh::IsOpen()) return;
+    const bool portraits = c.kind == 7 || c.table == core::site::At<void>(0x85d960);
+    if (portraits && (*kScreen != 7 || *kCategory != 7 || *core::site::At<int>(0x88ec40) != 11)) return;
     Context(true);
     int ox = c.x, oy = c.y;
     if (c.kind == 1 || c.kind == 2 || c.kind == 4) {
@@ -206,7 +229,7 @@ void CaptureNow(void *data)
         emperor::resolution::InfoNavigationOffset(&dx, &dy);
         ox += dx; oy += dy;
     }
-    const int kind = c.kind == 4 ? 0 : c.kind == 5 ? 2 : c.kind;
+    const int kind = c.kind == 4 ? 0 : c.kind == 5 || c.kind == 6 || c.kind == 7 ? 2 : c.kind;
     const auto *table = static_cast<const unsigned char *>(c.table) + (c.kind == 5 ? 0x144 : 0);
     auto it = std::find_if(g_groups.begin(), g_groups.end(), [&](const Group &g) {
         return g.table == c.table && g.kind == kind && g.x == ox && g.y == oy;
@@ -223,6 +246,11 @@ void CaptureNow(void *data)
     const auto *list = kind == 2 ? ListFor(table) : nullptr;
     const int occupied = list ? std::clamp(EntryCount(*list) - std::max(0, *core::site::At<int>(list->first)), 0, list->rows) : 0;
     for (int i = 0; i < c.count; ++i) {
+        // Religion portrait drawing (5a9d80) uses fixed slots, including gaps
+        // for religions/heroes absent from this mission. These are the same
+        // flags read by scenario::religion_available (408c90) and hero_available (426af0).
+        if (portraits && (i >= 12 || !*core::site::At<unsigned char>(0xc5cae0 + 0x5c8 + i / 3) ||
+                                      !*core::site::At<unsigned char>(0xc5cae0 + 0x5cc + i))) continue;
         const bool row = list && i < list->rows;
         if (row && i >= occupied) continue;
         const auto *p = table + i * stride;
@@ -258,6 +286,39 @@ void CaptureButtons(int x, int y, const void *table, int count, int kind)
     if (!g_attached) return;
     Capture c{x, y, table, count, kind};
     core::diag::Guarded(g_feature, &CaptureNow, &c);
+}
+void __fastcall ReligionPortraits_detour(void *self, void *)
+{
+    Original(o_ReligionPortraits, kReligionPortraits)(self, nullptr);
+    // The report's live origin, as used for its portrait hit tests (5aa720).
+    // Capture after drawing even when the native input pass skips the portraits
+    // because an offering is unavailable; their information remains reachable.
+    if (g_attached) core::diag::Guarded(g_feature, [](void *data) {
+        const auto *p = static_cast<const unsigned char *>(data);
+        Capture capture{Read<int>(p, 0x24), Read<int>(p, 0x28), core::site::At<void>(0x85d960), 12, 7};
+        CaptureNow(&capture);
+    }, self);
+}
+void CaptureBuildList(void *)
+{
+    Context();
+    if (*kScreen != 6 || *kBuildCount < 1 || *kBuildCount > 32) return;
+    // build_list_input (402780): uses the sidebar/view edge and the popup's
+    // vertical inset. It refreshes every row's width before returning.
+    const int right = *kNoSidebar == 1 && *kEditor != 1 ? *kViewRight : *kSidebarX;
+    const int x = right - 258 + 161 - (*kSidebarWidth + 20);
+    Capture capture{x, *kBuildTop + 110, core::site::At<void>(kBuildRows), *kBuildCount, 6};
+    CaptureNow(&capture);
+}
+int __cdecl BuildInput_detour()
+{
+    const int menu = *kMenu, category = *kCategory;
+    const int result = Original(o_BuildInput, kBuildInput)();
+    // A click can open another submenu using the same table. Its new widths
+    // become valid on the next input pass; never reuse the previous list then.
+    if (g_attached && *kScreen == 6 && *kMenu == menu && *kCategory == category)
+        core::diag::Guarded(g_feature, &CaptureBuildList, nullptr);
+    return result;
 }
 int __cdecl TextHover_detour(int x, int y, void *table, int count)
 {
@@ -329,6 +390,28 @@ bool AimAt(HWND window, nav::Point aim)
     point = core::display::ModeToClient(point);
     return ClientToScreen(window, &point) && SetCursorPos(point.x, point.y);
 }
+bool TakeBuildFocus(bool enabled, bool released, nav::Point &aim)
+{
+    Context();
+    if (!enabled || core::input::gamepad::LeftClickToken() != g_buildClick) g_focusBuild = false;
+    if (!g_focusBuild || !released || *kScreen != 6) return false;
+    for (const auto &group : g_groups) {
+        if (group.table != core::site::At<void>(kBuildRows) || group.buttons.empty()) continue;
+        aim = group.buttons.front().Aim();
+        g_focusBuild = false;
+        return true;
+    }
+    return false;
+}
+void FocusBuildList(void *data)
+{
+    const bool enabled = *static_cast<bool *>(data);
+    HWND window = core::display::GameWindow();
+    const bool released = !*kLeftHeld && !(GetAsyncKeyState(VK_LBUTTON) & 0x8000);
+    nav::Point aim;
+    if (TakeBuildFocus(enabled && !core::ui::IsOpen() && window && GetForegroundWindow() == window, released, aim))
+        AimAt(window, aim);
+}
 struct Movement { int dx, dy; bool moved = false; };
 void MoveNow(void *data)
 {
@@ -384,14 +467,15 @@ void MoveNow(void *data)
 bool Attach()
 {
     for (const auto *site : {&kImages, &kText, &kImageInput, &kMenuBar, &kImageId, &kImageSize, &kMenuWidth,
-                             &kTextHover, &kReportHit, &kReportList}) {
+                             &kTextHover, &kReportHit, &kReportList, &kBuildInput, &kReligionPortraits}) {
         if (!Matches(*site)) { core_log("emperor: cursor navigation disabled: %s does not match", site->name); return false; }
     }
     // Partial attachment is safe: detours pass through when collection is disabled.
     g_attached = Install(kImages, &Images_detour, o_Images) && Install(kText, &Text_detour, o_Text) &&
                  Install(kMenuBar, &MenuBar_detour, o_MenuBar) && Install(kImageInput, &ImageInput_detour, o_ImageInput) &&
                  Install(kTextHover, &TextHover_detour, o_TextHover) && Install(kReportHit, &ReportHit_detour, o_ReportHit) &&
-                 Install(kReportList, &ReportList_detour, o_ReportList);
+                 Install(kReportList, &ReportList_detour, o_ReportList) && Install(kBuildInput, &BuildInput_detour, o_BuildInput) &&
+                 Install(kReligionPortraits, &ReligionPortraits_detour, o_ReligionPortraits);
     core_log("emperor: gamepad cursor navigation %s", g_attached ? "attached" : "unavailable");
     return g_attached;
 }
@@ -401,6 +485,11 @@ void BeginOverlay() { g_overlay.clear(); }
 void BeginGamePass()
 {
     g_refreshReport = true;
+    if (g_attached) core::diag::Guarded(g_feature, [](void *) { Context(); }, nullptr);
+}
+void AfterGamePass(bool enabled)
+{
+    if (g_attached) core::diag::Guarded(g_feature, &FocusBuildList, &enabled);
 }
 void PainterButton(int x, int y, int w, int h)
 {
@@ -414,6 +503,8 @@ bool Move(int dx, int dy)
 }
 bool StepListForTest(nav::Point mouse, int dy, nav::Point &aim) { return StepList(mouse, dy, aim); }
 void ReportListForTest(void *list) { CaptureGrid(list); }
+void BuildListForTest() { CaptureBuildList(nullptr); }
+bool TakeBuildFocusForTest(bool enabled, bool released, nav::Point &aim) { return TakeBuildFocus(enabled, released, aim); }
 std::vector<nav::Target> ReadButtonsForTest(int layout, int x, int y, const void *table, int count)
 {
     g_groups.clear();

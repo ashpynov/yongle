@@ -64,6 +64,23 @@ void Add(int menu, int slot, int tool, bool on = true) { tools[menu][slot] = too
 int main()
 {
     using C = gp::Command;
+    Check(gp::LeftClickToken() == 0, "mouse source starts without a gamepad click");
+    gp::ObserveLeftButton(true, gp::kMouseInputTag);
+    const auto firstClick = gp::LeftClickToken();
+    Check(firstClick != 0, "tagged left press identifies a gamepad click");
+    gp::ObserveLeftButton(false, gp::kMouseInputTag);
+    Check(gp::LeftClickToken() == firstClick, "tagged release preserves the same click token");
+    gp::ObserveLeftButton(true, 0);
+    Check(gp::LeftClickToken() == 0, "physical mouse press clears the gamepad click source");
+    gp::ObserveLeftButton(false, gp::kMouseInputTag);
+    Check(gp::LeftClickToken() == 0, "tagged release cannot turn a physical press into a gamepad click");
+    gp::ObserveLeftButton(true, gp::kMouseInputTag);
+    Check(gp::LeftClickToken() > firstClick, "next gamepad click gets a distinct token");
+    gp::ObserveLeftButton(false, 0);
+    Check(gp::LeftClickToken() == 0, "physical mouse release clears the gamepad click source");
+    gp::ObserveLeftButton(true, gp::kMouseInputTag);
+    gp::LostFocus();
+    Check(gp::LeftClickToken() == 0, "focus loss clears the gamepad click source");
     gp::Chords keys;
     gp::State s{true, 0, 0};
     std::uint64_t t = 0;
@@ -177,6 +194,27 @@ int main()
     Check(move().mouse == 0 && move().events == 0, "releasing RT before A never falls through to a click");
     s.buttons = 0; move(); s.buttons = gp::A;
     Check(move().mouse == gp::LeftMouse, "fresh A after release restores normal clicking");
+    struct MinistryShortcut { unsigned button; C ministry, plain, construction; };
+    for (const auto &shortcut : {MinistryShortcut{gp::A, C::MinistryReligion, C::LeftMouse, C::Pick},
+                                 MinistryShortcut{gp::X, C::MinistryCommerce, C::Pick, C::Road},
+                                 MinistryShortcut{gp::Y, C::MinistryWorkforce, C::Rotate, C::Roadblock}}) {
+        s = {true, 0, 0}; move();
+        s.leftTrigger = 200; s.buttons = shortcut.button;
+        const auto ministry = move();
+        Check(ministry.mouse == 0 && ministry.events == gp::Action(shortcut.ministry),
+              "LT face shortcut invokes only its ministry, without a click or plain action");
+        t += 1000;
+        Check(move().events == 0 && move().mouse == 0, "holding a ministry shortcut does not repeat");
+        s.leftTrigger = 0;
+        Check(move().events == 0 && move().mouse == 0, "releasing LT before face button cannot click, pick or rotate");
+        s.buttons = 0; move(); s.buttons = shortcut.button;
+        const auto plain = move();
+        Check(shortcut.plain == C::LeftMouse ? plain.mouse == gp::LeftMouse : plain.events == gp::Action(shortcut.plain),
+              "plain face action rearms after the ministry shortcut is released");
+        Check(gp::ResolveDefault(shortcut.button, true, true).actions == gp::Action(shortcut.construction),
+              "both triggers keep the construction shortcut and suppress the ministry");
+    }
+    s = {true, 0, 0}; move();
     s.buttons = 0; s.rightTrigger = 0; s.leftX = 3000; t += 16;
     auto frame = move();
     Check(frame.dx == 0 && frame.dy == 0, "left-stick dead zone prevents drift");
@@ -258,10 +296,32 @@ int main()
     action();
     s.buttons = gp::Menu;
     Check(action().events == 0, "Menu waits for release or hold");
-    time += 1999; Check(action().events == 0, "no early help or Escape");
-    ++time; Check(action().events == gp::Action(C::GamepadHelp), "Menu opens help at two seconds");
+    time += 999; Check(action().events == 0, "no early help or Escape");
+    ++time; Check(action().events == gp::Action(C::GamepadHelp), "Menu opens help at one second");
     time += 4000; Check(action().events == 0, "held Menu does not repeat help");
     s.buttons = 0; Check(action().events == 0, "release after help does not close it");
+    s.leftTrigger = 200; s.buttons = gp::Menu;
+    Check(action().events == gp::Action(C::MissionGoals), "LT+Menu opens mission goals without Escape");
+    time += 2500; Check(action().events == 0, "held LT+Menu never opens help or repeats goals");
+    s.leftTrigger = 0;
+    Check(action().events == 0, "LT release before Menu cannot start Escape or help");
+    s.buttons = 0; Check(action().events == 0, "Menu release after goals cannot escape");
+    s.buttons = gp::Menu; Check(action().events == 0, "plain Menu still waits for release");
+    s.leftTrigger = 200;
+    Check(action().events == gp::Action(C::MissionGoals), "adding LT to held Menu cancels pending Escape");
+    s.buttons = 0; Check(action().events == 0, "Menu release before LT cannot escape");
+    s.leftTrigger = 0; action(); s.buttons = gp::RB;
+    Check(action().events == gp::Action(C::Messages), "RB opens Messages");
+    time += 2500; Check(action().events == 0, "held RB does not repeat Messages");
+    s.buttons = 0; action(); s.leftTrigger = 200; s.buttons = gp::RB;
+    Check(action().events == gp::Action(C::Faster), "LT+RB speeds up without opening Messages");
+    s.leftTrigger = 0;
+    Check(action().events == 0, "LT release before RB cannot open Messages");
+    s.buttons = 0; action(); s.buttons = gp::RB;
+    Check(action().events == gp::Action(C::Messages), "fresh RB rearms Messages after speed chord");
+    s.buttons = 0; action(); s.buttons = gp::Menu; action();
+    ++time; s.buttons = 0;
+    Check(action().events == gp::Action(C::Escape), "plain Menu still escapes after new chords");
     s.buttons = 0; action(); s.buttons = gp::View;
     Check(action().events == gp::Action(C::CitySummary), "View opens City Summary");
     time += 1000; Check(action().events == 0, "held View does not toggle the summary");
@@ -430,6 +490,11 @@ int main()
     gp::SetOutputForTest(&output); gp::Configure(&context);
     gp::SetWindow(reinterpret_cast<void *>(1), &Key);
     runtime = {true, 0, 0}; gp::Update();
+    commands.clear(); runtime.leftTrigger = 200; runtime.buttons = gp::Menu; gp::Update();
+    Check(commands.size() == 1 && commands.back() == C::MissionGoals, "goals event above bit 31 reaches command callback");
+    runtime = {true, 0, 0}; gp::Update(); runtime.buttons = gp::RB; gp::Update();
+    Check(commands.size() == 2 && commands.back() == C::Messages, "Messages event above bit 31 reaches command callback");
+    runtime = {true, 0, 0}; gp::Update(); commands.clear();
     runtime.buttons = gp::A; clockNow += 16; gp::Update();
     Check(mouseEdges.size() == 1 && mouseEdges[0].button == gp::LeftMouse && mouseEdges[0].down,
           "output sends one left down for A");

@@ -27,18 +27,20 @@ void SetReaderForTest(Reader reader, Rumbler rumbler = nullptr); // nullptr rest
 enum class Command { None, CategoryPrevious, CategoryNext, BuildingPrevious, BuildingNext, Road, Roadblock, Clear,
                      LeftMouse, RightMouse, Pause, Slower, Faster, Pick, NavUp, NavDown, NavLeft, NavRight, Rotate,
                      InformationPrevious, InformationNext, Escape, CitySummary, ChinaMap,
-                     ToggleOverlay, OverlayPrevious, OverlayNext, MapLeft, MapRight, MapNorth, GamepadHelp };
+                     ToggleOverlay, OverlayPrevious, OverlayNext, MapLeft, MapRight, MapNorth, GamepadHelp,
+                     MissionGoals, Messages, MinistryReligion, MinistryWorkforce, MinistryCommerce };
 struct Binding {
     unsigned buttons;
     bool rt;
     Command command;
     bool lt = false;
 };
-constexpr unsigned Action(Command command) { return 1u << static_cast<unsigned>(command); }
+using ActionMask = std::uint64_t;
+constexpr ActionMask Action(Command command) { return ActionMask{1} << static_cast<unsigned>(command); }
 struct Resolved {
-    unsigned actions = 0;
+    ActionMask actions = 0;
     unsigned consumed = 0; // primary buttons owned by a longer chord (not mouse clicks)
-    unsigned suppressed = 0, held = 0; // action masks; held ignores modifiers until primary buttons are released
+    ActionMask suppressed = 0, held = 0; // action masks; held ignores modifiers until primary buttons are released
 };
 // Among overlapping matches, only the most specific bindings win. Shared RT alone is not a conflict.
 Resolved Resolve(std::span<const Binding> bindings, unsigned buttons, bool rt, bool lt = false);
@@ -48,7 +50,7 @@ enum Mouse : unsigned { LeftMouse = 1, RightMouse = 2, MiddleMouse = 4 };
 struct Frame {
     double dx = 0, dy = 0; // reference pixels, at a 1080-pixel-high client
     unsigned mouse = 0, arrows = 0; // desired held states, not repeated clicks
-    unsigned events = 0;
+    ActionMask events = 0;
     int wheel = 0; // notches, positive scrolls up or zooms in
 };
 class Controls {
@@ -57,7 +59,8 @@ public:
     void Reset();
 private:
     bool armed_ = false, trigger_ = false, leftTrigger_ = false, rightBlocked_ = false;
-    unsigned blocked_ = 0, arrows_ = 0, focus_ = 0, previousActions_ = 0, speed_ = 0, navigation_ = 0;
+    unsigned arrows_ = 0, focus_ = 0;
+    ActionMask blocked_ = 0, previousActions_ = 0, speed_ = 0, navigation_ = 0;
     int wheel_ = 0, turn_ = 0;
     std::uint64_t helpAt_ = 0;
     std::uint64_t last_ = 0, wheelAt_ = 0, speedAt_ = 0, navigationAt_ = 0;
@@ -78,6 +81,11 @@ using KeySink = void (*)(unsigned vk, bool down);
 void SetWindow(void *window, KeySink keys); // an HWND; starts a message-pump timer, including on menus
 void Update(); // also from the game loop; never blocks for rumble
 State CurrentState();
+// SendInput's tag is observed when its left-button messages reach the game window.
+constexpr std::uintptr_t kMouseInputTag = 0x59474c45;
+void ObserveLeftButton(bool down, std::uintptr_t extraInfo);
+// Identifies the latest gamepad left press through its release; zero after physical mouse input or reset.
+std::uint64_t LeftClickToken();
 bool Held(unsigned vk); // virtual arrow state, merged with native keyboard polls
 void ResetControls(); // releases only inputs owned by this module; cancels connection rumble
 struct OutputSystem {

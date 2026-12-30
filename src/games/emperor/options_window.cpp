@@ -149,6 +149,46 @@ public:
     }
     void ButtonBar(int x, int y, int w, int style) override { emperor::navigation::PainterButton(ox + x, oy + y, w, 25); Pieces(Id(kButton) + style * 3, x, y, w); }
     void Strip(int x, int y, int w) override { emperor::navigation::PainterButton(ox + x, oy + y, w, 20); Pieces(Id(kStrip) + kStripFirst, x, y, w); }
+    void Strip(int x, int y, int w, int h) override
+    {
+        // Native brown panel texture, without the ornamental border. Cycle
+        // the complete interior pattern at its original 16-pixel tile scale.
+        const Var<int> clipLeft{0x10c7324}, clipTop{0x10c731c},
+                       clipRight{0x10c7320}, clipBottom{0x10c7318};
+        core::diag::Restore restore;
+        if (!restore.Save(clipLeft.ptr()) || !restore.Save(clipTop.ptr()) ||
+            !restore.Save(clipRight.ptr()) || !restore.Save(clipBottom.ptr())) return;
+        *clipLeft = std::max(static_cast<int>(*clipLeft), ox + x);
+        *clipTop = std::max(static_cast<int>(*clipTop), oy + y);
+        *clipRight = std::min(static_cast<int>(*clipRight), ox + x + w);
+        *clipBottom = std::min(static_cast<int>(*clipBottom), oy + y + h);
+        if (*clipLeft < *clipRight && *clipTop < *clipBottom) {
+            const int base = Id(kPanel);
+            for (int row = 0; row * tl::kSize < h; ++row)
+                for (int col = 0; col * tl::kSize < w; ++col)
+                    Image(base + tl::kPanel.inside + (row % tl::kPanel.rowsCycle) * tl::kPanel.perRow +
+                          col % tl::kPanel.edgeCycle, ox + x + col * tl::kSize, oy + y + row * tl::kSize);
+            // Keep just the thin bevel of the native notice strip. Its
+            // interior is excluded so the two text rows share one texture.
+            const int left = *clipLeft, top = *clipTop, right = *clipRight, bottom = *clipBottom;
+            const auto clip = [&](int xx, int yy, int ww, int hh) {
+                *clipLeft = std::max(left, ox + xx);
+                *clipTop = std::max(top, oy + yy);
+                *clipRight = std::min(right, ox + xx + ww);
+                *clipBottom = std::min(bottom, oy + yy + hh);
+                return *clipLeft < *clipRight && *clipTop < *clipBottom;
+            };
+            const int frame = Id(kStrip) + kStripFirst;
+            if (clip(x, y, w, 3)) Pieces(frame, x, y, w);
+            if (clip(x, y + h - 3, w, 3)) Pieces(frame, x, y + h - 20, w);
+            for (int yy = y + 3; yy < y + h - 3; yy += 14) {
+                const int hh = std::min(14, y + h - 3 - yy);
+                if (clip(x, yy, 3, hh)) Image(frame, ox + x, oy + yy - 3);
+                if (clip(x + w - 3, yy, 3, hh)) Image(frame + 2, ox + x + w - 16, oy + yy - 3);
+            }
+        }
+        restore.Undo();
+    }
     void Frame(int x, int y, int w, int h) override // button_frame_draw 0x5bf360, the darker set (+ 8)
     {
         const int b = Id(kFrame) + 8;
@@ -177,6 +217,7 @@ public:
     }
     static constexpr int kTextDown = 3;
     int TextWidth(const char *t, co::Font f) override { return Function<TextWidth_fn>(kTextWidth)(t, FontId(f)); }
+    void Coins(int x, int y) override { Image(Id(0x46c), ox + x, oy + y); } // native build-menu coin stack
     void TipBox(int x, int y, int w, int h) override // tooltip_draw 0x50f9e9..0x50fa40
     {
         bool rgb565 = *kColourMode == 2;
@@ -435,18 +476,19 @@ void DrawGamepadHelp(co::Painter &p)
         {"LS click", "Normal view"}, {"Right Stick", "Pan city"},
         {"RS Up / Down", "Scroll dialogs"}, {"DPad", "Navigate controls"}, {"View", "City summary"},
         {"X", "Pick building"}, {"Y", "Rotate building"},
-        {"LB", "Pause or Resume"},
-        {"Menu", "Menu or Back"}, {"Menu (2 sec)", "Show this guide"},
+        {"LB", "Pause or Resume"}, {"RB", "Messages"},
+        {"Menu", "Menu or Back"}, {"Menu (1 sec)", "Show this guide"},
     };
     static constexpr Row build[] = {
         {"DPad Up / Down", "Change category"}, {"DPad Left / Right", "Change building"},
         {"A", "Pick building"}, {"X", "Road"}, {"Y", "Roadblock"}, {"B", "Clear land"},
     };
     static constexpr Row control[] = {
-        {"DPad Up / Down", "Ministry reports"}, {"DPad Left / Right", "City overlays"}, {"View", "China map"},
+        {"DPad Up / Down", "Ministry reports"}, {"DPad Left / Right", "City overlays"},
+        {"A", "Religion"}, {"X", "Commerce"}, {"Y", "Workforce"}, {"View", "China map"},
         {"Left Stick", "Triple pointer speed"}, {"RS Left / Right", "Rotate city"},
         {"RS Up / Down", "Zoom In or Out"}, {"RS click", "Face north"},
-        {"LB / RB", "Slower / Faster"}, {"LT + RT + LS", "Drag city map"},
+        {"LB / RB", "Slower / Faster"}, {"Menu", "Mission goals"}, {"LT + RT + LS", "Drag city map"},
     };
     auto requiredWidth = [&](const auto &rows) {
         int button = 0, action = 0;
@@ -458,9 +500,13 @@ void DrawGamepadHelp(co::Painter &p)
     };
     const int column = std::max({300, requiredWidth(basic), requiredWidth(build), requiredWidth(control)});
     const int width = column * 2 + 40, left = (640 - width) / 2;
-    p.Panel(left, 0, width, 480);
+    constexpr int buildHeight = 176, controlSpacing = 20;
+    constexpr int controlHeight = 42 + (std::size(control) - 1) * controlSpacing + 16 + 14;
+    constexpr int height = 48 + buildHeight + 8 + controlHeight + 16;
+    constexpr int top = (480 - height) / 2, bottom = top + height - 16;
+    p.Panel(left, top, width, height);
     constexpr auto heading = "Gamepad Control";
-    p.Text(heading, left + 24, 16, F::DialogTitle);
+    p.Text(heading, left + 24, top + 16, F::DialogTitle);
     auto section = [&](int x, int y, int w, int h, const char *title, const auto &rows, int spacing) {
         p.Inset(x, y, w, h);
         p.Text(title, x + (w - p.TextWidth(title, F::Gold)) / 2, y + 10, F::Gold);
@@ -475,11 +521,12 @@ void DrawGamepadHelp(co::Painter &p)
             top += spacing;
         }
     };
-    section(left + 12, 48, column, 416, "General", basic, 22);
-    section(left + 28 + column, 48, column, 176, "Hold Right Trigger - Construction", build, 21);
-    section(left + 28 + column, 232, column, 232, "Hold Left Trigger - Ministries and View", control, 20);
-    p.Line(left + 28, 380, column - 32);
-    int y = 392;
+    section(left + 12, top + 48, column, bottom - (top + 48), "General", basic, 20);
+    section(left + 28 + column, top + 48, column, buildHeight, "Hold Right Trigger - Construction", build, 21);
+    section(left + 28 + column, top + 48 + buildHeight + 8, column, controlHeight,
+            "Hold Left Trigger - Ministries and View", control, controlSpacing);
+    int y = bottom - 16 - 16 - 2 * 21;
+    p.Line(left + 28, y - 12, column - 32);
     for (const auto &row : {Row{"* LS / RS", "Left or Right Stick"}, Row{"* LT / RT", "Left or Right Trigger"}, Row{"* LB / RB", "Left or Right Bumper"}}) {
         p.Text(row.button, left + 24, y, F::Normal);
         p.Text(row.action, left + 124, y, F::Normal);

@@ -52,6 +52,7 @@ public:
     virtual void ButtonBar(int x, int y, int w, int style) = 0; // a text button's bar, 25 high (style 0 / 1)
     virtual void Frame(int x, int y, int w, int h) = 0;        // the frame around the button under the mouse
     virtual void Strip(int x, int y, int w) = 0;               // a strip 20 high (choice values, slider tracks)
+    virtual void Strip(int x, int y, int w, int) { Strip(x, y, w); } // same strip with a custom height
     virtual void Check(int x, int y, bool on) = 0;             // 16 x 16
     virtual void ArrowButton(int x, int y, Arrow a, ArrowState s) = 0; // 24 x 24 round arrow
     virtual void Knob(int x, int y) = 0;                       // the slider's knob, kKnobSize square
@@ -59,6 +60,7 @@ public:
     virtual void Line(int x, int y, int w) = 0;                // a thin line, 3 high
     virtual void Text(const char *utf8, int x, int y, Font f) = 0; // top of the letters at y
     virtual int TextWidth(const char *utf8, Font f) = 0;
+    virtual void Coins(int, int) {} // optional currency decoration at (x, y), 24 x 21; no hit target
     virtual void TipBox(int x, int y, int w, int h) = 0;       // the tooltip's box (edge and fill)
 };
 
