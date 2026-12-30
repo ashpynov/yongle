@@ -26,6 +26,44 @@
       "problemMatcher": "$gcc"
     },
     {
+      "label": "Сборка тестов",
+      "type": "process",
+      "command": "${env:ProgramFiles}/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe",
+      "args": [
+        "--build",
+        "${workspaceFolder}/build/gamepad",
+        "--parallel",
+        "8"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PATH": "${workspaceFolder}/.work/toolchain/llvm-mingw-20261006-ucrt-x86_64/bin;${env:PATH}"
+        }
+      },
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "Запуск тестов",
+      "type": "process",
+      "command": "${env:ProgramFiles}/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/ctest.exe",
+      "args": [
+        "--test-dir",
+        "${workspaceFolder}/build/gamepad",
+        "--output-on-failure"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "dependsOn": "Сборка тестов",
+      "dependsOrder": "sequence",
+      "group": {
+        "kind": "test",
+        "isDefault": true
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "Сборка и установка в игру",
       "type": "process",
       "command": "powershell.exe",

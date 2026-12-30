@@ -458,6 +458,7 @@ bool CpuOf(int t, ULONGLONG *cpu)
 }
 
 ULONGLONG g_lastWall = 0, g_lastProcess = 0, g_lastIdle = 0, g_lastBusyAll = 0;
+bool g_lastProcessValid = false; // zero processor time is a valid first sample
 DWORD g_lastResources = 0;
 
 ULONGLONG WallNow() // 100 ns units, like the processor times
@@ -645,7 +646,7 @@ void TakeWindow(char *out, std::size_t size)
     FILETIME c, e, k, u, idle, sk, su;
     if (GetProcessTimes(GetCurrentProcess(), &c, &e, &k, &u)) {
         const ULONGLONG process = Sum(k, u);
-        if (g_lastProcess && span > 0) {
+        if (g_lastProcessValid && span > 0) {
             put("%sprocess %.2f of %lu logical processors", len ? "; " : "", static_cast<double>(process - g_lastProcess) / span,
                 GetActiveProcessorCount(ALL_PROCESSOR_GROUPS));
             DWORD_PTR mask = 0, system = 0;
@@ -657,6 +658,7 @@ void TakeWindow(char *out, std::size_t size)
             put("%s", more);
         }
         g_lastProcess = process;
+        g_lastProcessValid = true;
     }
     if (GetSystemTimes(&idle, &sk, &su)) { // kernel time includes the idle time
         const ULONGLONG i = Sum(idle, FILETIME{}), all = Sum(sk, su);

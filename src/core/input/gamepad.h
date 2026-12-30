@@ -72,7 +72,6 @@ struct Context {
     bool (*scrollAllowed)();
     void (*command)(Command) = nullptr;
     bool (*zoomAllowed)() = nullptr;
-    bool (*primaryIsRight)() = nullptr; // decide on A down; retain until A is released
     bool (*secondaryAction)() = nullptr; // B down: true consumes this press instead of right mouse, until release
     bool (*dialogOpen)() = nullptr; // right stick sends wheel notches anywhere in a dialog
 };

@@ -472,7 +472,7 @@ void DrawGamepadHelp(co::Painter &p)
     struct Row { const char *button, *action; };
     static constexpr Row basic[] = {
         {"Left Stick", "Move pointer"},
-        {"A", "Build or Inspect or Left-click"}, {"B", "Back or Inspect or Right-click"},
+        {"A", "Select or Left-Click"}, {"B", "Back or Inspect or Right-click"},
         {"LS click", "Normal view"}, {"Right Stick", "Pan city"},
         {"RS Up / Down", "Scroll dialogs"}, {"DPad", "Navigate controls"}, {"View", "City summary"},
         {"X", "Pick building"}, {"Y", "Rotate building"},

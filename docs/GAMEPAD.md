@@ -47,7 +47,7 @@ switching focus, or closing a dialog. Commands are ignored outside the city and 
 | Left stick | Mouse pointer, with a radial dead zone and a precision response curve |
 | LT + Left stick | Move the pointer at three times the normal speed |
 | Hold LT + RT and move the left stick | Drag the city map with Yongle's drag scrolling |
-| A | On the city map with no placement selected: right mouse button (open building information). Otherwise left mouse button, held until released (drag roads and areas) |
+| A | Select or Left-Click |
 | B | On the China map without another dialog/menu: return to the city. Otherwise right mouse button, held until released |
 | Right stick in the city | Scroll the city, including diagonals |
 | Right stick Up / Down in dialogs | Send mouse-wheel input anywhere in the dialog |

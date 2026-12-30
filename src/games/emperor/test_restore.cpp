@@ -3624,7 +3624,7 @@ void GamepadHelp()
     for (int i = 3; i <= 29; i += 2) aligned = aligned && p.labels[i].x == p.labels[3].x;
     Check(aligned, "gamepad help: A and B descriptions share the General description column");
     Check(wording && p.labels.size() == 76 && p.labels[0].text == "Gamepad Control" &&
-          p.labels[2].text == "Left Stick" && p.labels[4].text == "A" && p.labels[5].text == "Build or Inspect or Left-click" &&
+          p.labels[2].text == "Left Stick" && p.labels[4].text == "A" && p.labels[5].text == "Select or Left-Click" &&
           p.labels[6].text == "B" && p.labels[7].text == "Back or Inspect or Right-click" &&
           p.labels[8].text == "LS click" && p.labels[9].text == "Normal view" &&
           p.labels[71].text == "Left or Right Stick" && p.labels[73].text == "Left or Right Trigger" &&

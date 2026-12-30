@@ -32,6 +32,10 @@ powershell -File proxy\ddraw\run_tests.ps1
 
 Step 1 is only needed once (or after deleting `build\`). A few offline tests read the game's interface pictures; give them your game folder with `run_tests.ps1 -GamePath <game folder>` (nothing there is written). Without it, they are listed as not run.
 
+In VS Code, install the recommended CMake Tools extension and run **CMake: Configure**. The **Testing** view lists each test executable separately, including the three display variants of `test_emu`. CTest prepares the backend settings directly; `run_tests.ps1` is unchanged. The workspace uses `build/gamepad`. Tests share their settings and log files, so they run sequentially. The game folder is set through `ENGINE_TEST_GAME_PATH` in `.vscode/settings.json`; without it, `test_sg3` is skipped.
+
+From a terminal, the same integration is available with `ctest --test-dir build/gamepad --output-on-failure`, or select a test with `-R '^test_gamepad$'` (build first).
+
 ## Output
 
 In `build\emperor\`:

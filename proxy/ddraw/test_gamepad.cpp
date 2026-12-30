@@ -24,9 +24,6 @@ gp::State runtime;
 std::uint64_t clockNow = 100;
 bool front = true, inputOn = true, scrollOn = true;
 bool zoomOn = true;
-bool primaryRight = false;
-unsigned primaryQueries = 0;
-bool PrimaryIsRight() { ++primaryQueries; return primaryRight; }
 bool secondaryConsume = false;
 unsigned secondaryQueries = 0;
 bool SecondaryAction() { ++secondaryQueries; return secondaryConsume; }
@@ -485,7 +482,7 @@ int main()
 
     // Exercise the real polling/output glue with fake OS sinks: no cursor, key or mouse event reaches Windows.
     const gp::OutputSystem output{&Clock, &Active, &Move, &Mouse, &Wheel};
-    const gp::Context context{&InputOn, &ScrollOn, &Command, &ZoomOn, &PrimaryIsRight, &SecondaryAction, &DialogOpen};
+    const gp::Context context{&InputOn, &ScrollOn, &Command, &ZoomOn, &SecondaryAction, &DialogOpen};
     gp::SetReaderForTest(&RuntimeRead, &Rumble);
     gp::SetOutputForTest(&output); gp::Configure(&context);
     gp::SetWindow(reinterpret_cast<void *>(1), &Key);
@@ -553,7 +550,7 @@ int main()
     scrollOn = true; clockNow += 400; gp::Update();
     Check(wheelNotches == 2 && !gp::Held(0x26), "closing a dialog stops wheel input and requires centering before panning");
     runtime = {true, 0, 0}; gp::Update();
-    mouseEdges.clear(); primaryQueries = 0; primaryRight = true;
+    mouseEdges.clear();
     runtime.leftTrigger = runtime.rightTrigger = 200; gp::Update(); gp::Update();
     Check(mouseEdges.size() == 1 && mouseEdges.back().button == gp::MiddleMouse && mouseEdges.back().down,
           "both triggers hold middle mouse without repeated presses");
@@ -570,30 +567,38 @@ int main()
     Check(mouseEdges.size() == 6 && !mouseEdges.back().down, "focus loss releases middle mouse");
     runtime = {true, 0, 0}; gp::Update(); mouseEdges.clear();
     runtime.buttons = gp::A; gp::Update();
-    Check(mouseEdges.size() == 1 && mouseEdges.back().button == gp::RightMouse && mouseEdges.back().down,
-          "A over the unselected city map sends right down");
-    primaryRight = false; gp::Update();
-    Check(mouseEdges.size() == 1 && primaryQueries == 1,
-          "opening a building dialog while A held cannot turn it into a left click");
+    Check(mouseEdges.size() == 1 && mouseEdges.back().button == gp::LeftMouse && mouseEdges.back().down,
+          "A over the city map sends left down");
+    scrollOn = false; gp::Update();
+    Check(mouseEdges.size() == 1, "opening a dialog while A held retains left click without another press");
     runtime.buttons = 0; gp::Update();
-    Check(mouseEdges.size() == 2 && mouseEdges.back().button == gp::RightMouse && !mouseEdges.back().down,
-          "mapped A releases the same right button in the opened dialog");
+    Check(mouseEdges.size() == 2 && mouseEdges.back().button == gp::LeftMouse && !mouseEdges.back().down,
+          "A releases left mouse in the opened dialog");
     runtime.buttons = gp::A; gp::Update();
-    Check(mouseEdges.back().button == gp::LeftMouse && mouseEdges.back().down && primaryQueries == 2,
-          "fresh A on a UI button or placement sends left down");
-    primaryRight = true; gp::Update();
-    Check(mouseEdges.size() == 3 && primaryQueries == 2, "placement left drag stays left until released");
+    Check(mouseEdges.back().button == gp::LeftMouse && mouseEdges.back().down,
+          "fresh A in a dialog sends left down");
+    scrollOn = true;
+    runtime.leftX = 32767; clockNow += 16;
+    const double leftDragStart = movedX;
+    gp::Update();
+    Check(mouseEdges.size() == 3 && movedX > leftDragStart, "left stick moves the pointer while A retains left drag");
+    runtime.leftX = 0;
     runtime.buttons = 0; gp::Update(); mouseEdges.clear();
     runtime.buttons = gp::A | gp::B; gp::Update();
+    Check(mouseEdges.size() == 2 && mouseEdges[0].button == gp::LeftMouse && mouseEdges[0].down &&
+              mouseEdges[1].button == gp::RightMouse && mouseEdges[1].down,
+          "A and B press left and right mouse independently");
     runtime.buttons = gp::B; gp::Update();
-    Check(mouseEdges.size() == 1 && mouseEdges.back().down, "A and B sharing right click retain it until both released");
+    Check(mouseEdges.size() == 3 && mouseEdges.back().button == gp::LeftMouse && !mouseEdges.back().down,
+          "releasing A releases left mouse while B remains held");
     runtime.buttons = 0; gp::Update();
-    Check(mouseEdges.size() == 2 && !mouseEdges.back().down, "last aliased right button releases once");
+    Check(mouseEdges.size() == 4 && mouseEdges.back().button == gp::RightMouse && !mouseEdges.back().down,
+          "releasing B releases right mouse independently");
     runtime.buttons = gp::A; gp::Update(); gp::LostFocus();
-    Check(mouseEdges.size() == 4 && !mouseEdges.back().down && mouseEdges.back().button == gp::RightMouse,
-          "focus loss releases a mapped A right click");
+    Check(mouseEdges.size() == 6 && !mouseEdges.back().down && mouseEdges.back().button == gp::LeftMouse,
+          "focus loss releases A left click");
     gp::Update();
-    Check(mouseEdges.size() == 4, "held mapped A does not click again without neutral");
+    Check(mouseEdges.size() == 6, "held A does not click again without neutral");
     runtime = {true, 0, 0}; gp::Update(); mouseEdges.clear(); secondaryQueries = 0;
     secondaryConsume = true; runtime.buttons = gp::B; gp::Update();
     Check(secondaryQueries == 1 && mouseEdges.empty(), "B map return is consumed without native right click");

@@ -31,7 +31,6 @@ Controls g_controls;
 State g_state;
 unsigned g_mouse = 0, g_arrows = 0;
 std::uint64_t g_leftClickSerial = 0, g_leftClickToken = 0;
-bool g_primaryHeld = false, g_primaryRight = false;
 bool g_secondaryHeld = false, g_secondaryConsumed = false;
 std::uint64_t g_arrowRepeat[4]{};
 double g_carryX = 0, g_carryY = 0;
@@ -426,7 +425,6 @@ void ResetControls()
     g_controls.Reset();
     g_state = {};
     g_carryX = g_carryY = 0;
-    g_primaryHeld = g_primaryRight = false;
     g_secondaryHeld = g_secondaryConsumed = false;
     MouseButtons(0);
     Arrows(0);
@@ -466,15 +464,11 @@ void Update()
         const bool dialog = !city && g_context->dialogOpen && g_context->dialogOpen();
         const Frame frame = g_controls.Update(g_state, true, city, now, dialog);
         MoveMouse(frame);
-        const bool primary = (frame.mouse & LeftMouse) != 0;
-        if (primary && !g_primaryHeld) g_primaryRight = g_context->primaryIsRight && g_context->primaryIsRight();
-        g_primaryHeld = primary;
         unsigned mouse = frame.mouse;
         const bool secondary = (mouse & RightMouse) != 0;
         if (secondary && !g_secondaryHeld) g_secondaryConsumed = g_context->secondaryAction && g_context->secondaryAction();
         g_secondaryHeld = secondary;
         if (secondary && g_secondaryConsumed) mouse &= ~RightMouse;
-        if (primary && g_primaryRight) mouse = (mouse & ~LeftMouse) | RightMouse;
         MouseButtons(mouse);
         Arrows(frame.arrows, now);
         if (frame.wheel && (dialog || (city && g_context->zoomAllowed && g_context->zoomAllowed()))) {

@@ -164,14 +164,6 @@ bool CursorOverCity()
     return p.x >= 0 && p.x < right && p.y >= 40 && p.y < *kHeight;
 }
 bool ZoomAllowed() { return CursorOverCity() && !*kLeftHeld; }
-bool PrimaryIsRight()
-{
-    bool result = false;
-    core::diag::Guarded(g_feature, [](void *p) {
-        *static_cast<bool *>(p) = *kTool == 0 && *kBuilding == 0 && CursorOverCity();
-    }, &result);
-    return result;
-}
 void Navigate(int dx, int dy);
 void FireCommand(void *p)
 {
@@ -244,7 +236,7 @@ bool DialogOpen()
     // The army and hero views are still city screens for mouse-wheel zoom.
     return *kScreen != 1 && *kScreen != 0x48 && *kScreen != 0x49;
 }
-const gp::Context kInputContext{&Enabled, &ScrollAllowed, &Command, &ZoomAllowed, &PrimaryIsRight, &SecondaryAction,
+const gp::Context kInputContext{&Enabled, &ScrollAllowed, &Command, &ZoomAllowed, &SecondaryAction,
                                 &DialogOpen};
 void Hide()
 {

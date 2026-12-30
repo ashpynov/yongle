@@ -1,0 +1,18 @@
+{
+  "cmake.cmakePath": "C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe",
+  "cmake.ctestPath": "C:/Program Files/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/ctest.exe",
+  "cmake.sourceDirectory": "${workspaceFolder}",
+  "cmake.configureOnOpen": true,
+  "cmake.buildDirectory": "${workspaceFolder}/build/gamepad",
+  "cmake.generator": "MinGW Makefiles",
+  "cmake.configureSettings": {
+    "CMAKE_TOOLCHAIN_FILE": "${workspaceFolder}/tools/cmake/llvm-mingw-i686.cmake",
+    "LLVM_MINGW_ROOT": "${workspaceFolder}/.work/toolchain/llvm-mingw-20261006-ucrt-x86_64",
+    "ENGINE_TEST_GAME_PATH": "C:/Games/Emperor - Rise of the Middle Kingdom"
+  },
+  "cmake.environment": {
+    "PATH": "${workspaceFolder}/.work/toolchain/llvm-mingw-20261006-ucrt-x86_64/bin;${env:PATH}"
+  },
+  "cmake.ctest.testExplorerIntegrationEnabled": true,
+  "cmake.ctest.allowParallelJobs": false
+}

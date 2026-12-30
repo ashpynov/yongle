@@ -616,5 +616,64 @@ add_executable(test_display_dialog proxy/ddraw/test_display_dialog.cpp src/core/
 target_include_directories(test_display_dialog PRIVATE src)
 target_link_options(test_display_dialog PRIVATE -static)
 
+# CTest / VS Code Testing. Prepare the backend directly, without changing the
+# standalone run_tests.ps1 or adding a runner script to the source tree.
+enable_testing()
+set(ENGINE_TEST_GAME_PATH "" CACHE PATH "Installed game folder for offline tests that read image packs")
+find_program(ENGINE_TEST_POWERSHELL NAMES powershell REQUIRED)
+function(engine_add_test name target)
+    cmake_parse_arguments(TEST "" "BACKEND;PRESENT;EXTRA" "ARGS" ${ARGN})
+    if(NOT TEST_BACKEND)
+        set(TEST_BACKEND emulated)
+    endif()
+    if(NOT TEST_PRESENT)
+        set(TEST_PRESENT display)
+    endif()
+    set(test_args "")
+    foreach(arg IN LISTS TEST_ARGS)
+        string(REPLACE "'" "''" arg "${arg}")
+        string(APPEND test_args " '${arg}'")
+    endforeach()
+    set(test_script [=[
+$ErrorActionPreference = 'Stop'
+Remove-Item Env:YONGLE_TEST_INTERACTIVE -ErrorAction SilentlyContinue
+$ini = '@CMAKE_CURRENT_BINARY_DIR@/@GAME_PROJECT_INI@'
+try {
+    Set-Content -LiteralPath $ini -Encoding ascii -Value "[video]`nbackend = @TEST_BACKEND@`npresent = @TEST_PRESENT@`n@TEST_EXTRA@"
+    & '$<TARGET_FILE:@target@>' @test_args@
+    $code = $LASTEXITCODE
+} finally {
+    Copy-Item -LiteralPath '@CMAKE_CURRENT_SOURCE_DIR@/@GAME_INI_SOURCE@' -Destination $ini -Force
+}
+exit $code
+]=])
+    get_filename_component(GAME_PROJECT_INI "${GAME_INI_SOURCE}" NAME)
+    string(CONFIGURE "${test_script}" test_script @ONLY)
+    add_test(NAME ${name} COMMAND "${ENGINE_TEST_POWERSHELL}" -NoProfile -Command "${test_script}")
+    set_tests_properties(${name} PROPERTIES
+        WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}"
+        RESOURCE_LOCK engine_test_runtime TIMEOUT 240)
+endfunction()
+get_property(ENGINE_TEST_TARGETS DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(test_target IN LISTS ENGINE_TEST_TARGETS)
+    # These need explicit arguments below; test_load is only a helper.
+    if(test_target MATCHES "^test_" AND NOT test_target MATCHES "^test_(load|wrap|emu|background|sg3)$")
+        engine_add_test(${test_target} ${test_target})
+    endif()
+endforeach()
+engine_add_test(test_wrap test_wrap BACKEND system ARGS "$<TARGET_FILE:ddraw>")
+engine_add_test(test_emu.original test_emu PRESENT original ARGS "$<TARGET_FILE:ddraw>" nopanel)
+engine_add_test(test_emu.display test_emu ARGS "$<TARGET_FILE:ddraw>" panel)
+engine_add_test(test_emu.ctrlf12 test_emu EXTRA "[ui]`npanel_key = Ctrl+F12" ARGS "$<TARGET_FILE:ddraw>" panel-ctrlf12)
+engine_add_test(test_background test_background ARGS "$<TARGET_FILE:ddraw>")
+if(ENGINE_GAME STREQUAL "emperor" AND EXISTS "${ENGINE_TEST_GAME_PATH}/DATA/China_Interface.sg3")
+    set(test_pack "${ENGINE_TEST_GAME_PATH}/DATA/China_Interface.sg3")
+    set_tests_properties(test_restore PROPERTIES ENVIRONMENT "TEST_RESTORE_PACK=${test_pack}")
+    engine_add_test(test_sg3 test_sg3 ARGS "${test_pack}" 348 144 f2d0332b)
+else()
+    add_test(NAME test_sg3 COMMAND "${CMAKE_COMMAND}" -E echo "SKIP: set ENGINE_TEST_GAME_PATH to read the game's image pack")
+    set_tests_properties(test_sg3 PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP:")
+endif()
+
 # Targets of local development tools, kept out of the public source: built only where the file exists.
 include(${CMAKE_CURRENT_SOURCE_DIR}/local_targets.cmake OPTIONAL)
