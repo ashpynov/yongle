@@ -194,6 +194,11 @@ int main()
     Present();
     const Op *row = g_painter.Find("Smooth scrolling");
     Check(row && g_begins > 0 && g_redraws > 0, "draw: the window (after beginDraw), the screen drawn again next frame");
+    Check(row && oh::CanNavigateTo(row->x + 5, row->y + 3) && !oh::CanNavigateTo(0, 0),
+          "cursor navigation: actionable check row, not empty window background");
+    const Op *cleanApply = g_painter.Find("Apply");
+    Check(cleanApply && !oh::CanNavigateTo(cleanApply->x + 5, cleanApply->y + 3),
+          "cursor navigation: unchanged Apply is not an available target");
 
     // A change, the Hotkeys window over the window and back, then Apply: the row still has its setting.
     ClickAt(row->x + 5, row->y + 3);
@@ -208,6 +213,7 @@ int main()
     Present();
     const Op *apply = g_painter.Find("Apply");
     Check(oh::WindowOpen() && g_painter.Find("Smooth scrolling") && apply, "Esc closes Hotkeys: the window again");
+    Check(apply && oh::CanNavigateTo(apply->x + 5, apply->y + 3), "cursor navigation: changed Apply becomes available");
     ClickAt(apply->x + 5, apply->y + 3);
     Check(g_values[0] == 1, "Apply after Hotkeys: the change set through the row's setting");
 
@@ -218,6 +224,13 @@ int main()
     Check(!oh::IsOpen(), "a right click closes the window");
 
     // Options from the pause menu: over it; closing the window shows the pause menu again.
+    pm::Open("Pause", {"Continue", "Options", "Exit"});
+    oh::OpenHelp([](co::Painter &p) { p.Text("Gamepad", 16, 16, co::Font::Gold); });
+    Present();
+    Check(!pm::IsOpen() && oh::IsOpen() && g_modal->active() && g_painter.Find("Gamepad"),
+          "gamepad help replaces the pause menu and keeps modal input");
+    Send(WM_KEYDOWN, VK_ESCAPE);
+    Check(!oh::IsOpen() && !g_modal->active(), "Escape closes help without reopening the pause menu");
     pm::Open("Pause", {"Continue", "Options", "Exit"});
     Check(pm::IsOpen() && oh::IsOpen() && !oh::WindowOpen(), "pause menu: open (the window not)");
     Send(WM_KEYDOWN, VK_F6);

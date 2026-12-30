@@ -69,7 +69,10 @@ bool Available(); // attached and not switched off after an error
 bool Open(int page, int category);
 bool OpenCategory(int page, const char *name);
 bool OpenHotkeys();
+void OpenHelp(void (*draw)(Painter &)); // modal reference sheet, replaces the pause menu
 
+bool CanNavigateTo(int screenX, int screenY); // screen coordinates, active controls only
+bool StepRow(int &screenX, int &screenY, int dy);
 bool IsOpen();       // the window or the pause menu: the game is paused and draws frames only
 bool WindowOpen();   // the window (or the Hotkeys window) itself
 

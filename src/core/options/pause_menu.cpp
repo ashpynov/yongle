@@ -120,6 +120,14 @@ bool Reopen()
     return Open(g_title, g_items);
 }
 
+bool CanNavigateTo(int screenX, int screenY)
+{
+    if (!IsOpen() || !Available()) return false;
+    int x = 0, y = 0;
+    g_game->origin(&x, &y);
+    return g_menu.ItemAt(screenX - x, screenY - y) >= 0;
+}
+
 bool IsOpen()
 {
     return g_open;

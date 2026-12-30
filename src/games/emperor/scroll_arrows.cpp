@@ -1,4 +1,5 @@
 #include "games/emperor/scroll_arrows.h"
+#include "games/emperor/navigation.h"
 
 #include "core/diag/guard.h"
 #include "core/log.h"
@@ -50,6 +51,7 @@ void PrepareNow(void *p)
 
 int __cdecl Buttons_detour(int x, int y, void *table, int count)
 {
+    emperor::navigation::InputImageButtons(x, y, table, count);
     Call c{x, y, table, count, {}};
     if (core::diag::Enabled(g_feature) && !core::diag::Guarded(g_feature, &PrepareNow, &c)) {
         sr::Restore(c.changed); // what it changed before the fault (types only); then the game's own way

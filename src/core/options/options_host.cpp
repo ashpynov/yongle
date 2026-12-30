@@ -28,6 +28,7 @@ const OptionsGame *g_game = nullptr;
 Window g_window; // the options window
 Window g_keys;   // the Hotkeys window, over it or alone (from the game's Options menu)
 bool g_open = false;     // either is open
+void (*g_help)(Painter &) = nullptr;
 bool g_keysOpen = false; // the Hotkeys window is the one shown
 bool g_keysOnly = false; // ... opened alone: closing it closes everything
 bool g_waiting = false;  // a Key row waits for a key (core/ui SetOtherCapture)
@@ -124,6 +125,7 @@ void SetWaiting(bool waiting, unsigned endedVk)
 // Everything closed after an error: the window, a wait for a key (our keys work again), the pause menu under it.
 void Reset()
 {
+    g_help = nullptr;
     g_open = g_keysOpen = g_keysOnly = false;
     SetWaiting(false, 0);
     g_takeUnder = false;
@@ -250,6 +252,18 @@ struct Message {
 void HandleNow(void *p)
 {
     const Message &msg = *static_cast<const Message *>(p);
+    if (g_help) {
+        if (msg.m == WM_RBUTTONUP || msg.m == WM_LBUTTONUP ||
+            (msg.m == WM_KEYDOWN && (msg.w == VK_ESCAPE || msg.w == VK_RETURN))) {
+            g_help = nullptr;
+            if (!g_open) {
+                g_takeUnder = false;
+                PutUnderBack();
+            }
+            g_game->pause.redraw();
+        }
+        return;
+    }
     int ox = 0, oy = 0;
     g_game->pause.origin(&ox, &oy);
     const int x = msg.x - ox, y = msg.y - oy;
@@ -309,12 +323,12 @@ void HandleNow(void *p)
 // The options window, or the pause menu under it (its input comes through here: one ModalInput slot).
 bool Active()
 {
-    return g_open || pm::Active();
+    return g_help || g_open || pm::Active();
 }
 
 void OnMessage(UINT m, WPARAM w, LPARAM l, int x, int y)
 {
-    if (!g_open) {
+    if (!g_open && !g_help) {
         pm::HandleMessage(m, w, l, x, y); // the pause menu alone (it guards itself)
         return;
     }
@@ -335,6 +349,11 @@ void DrawNow(void *)
         TakeUnder();
     }
     g_game->pause.beginDraw(); // the game's clip reset and the painter's origin
+    if (g_help) {
+        g_help(g_game->pause.painter);
+        g_game->pause.redraw();
+        return;
+    }
     Window &w = Front();
     w.Tick(GetTickCount());
     if (w.TakeCloseRequest()) { // OK, then "keep this setting?" answered or timed out
@@ -359,7 +378,7 @@ bool OpenAt(const Where &w, const char *failure)
         }
         return false;
     }
-    if (g_open) {
+    if (g_open || g_help) {
         return true;
     }
     Where copy = w;
@@ -436,9 +455,40 @@ bool OpenHotkeys()
     return OpenAt(Where{0, 0, true, nullptr}, "not available after an error");
 }
 
+void OpenHelp(void (*draw)(Painter &))
+{
+    if (!Available() || !draw || g_help || g_waiting || (g_open && Front().Confirming())) return;
+    if (pm::IsOpen()) pm::Close("gamepad help");
+    if (!g_open) g_takeUnder = true;
+    g_help = draw;
+    g_game->pause.redraw();
+}
+
+bool StepRow(int &screenX, int &screenY, int dy)
+{
+    if (!g_open || g_help || !Available()) return false;
+    int x = 0, y = 0;
+    g_game->pause.origin(&x, &y);
+    int localX = screenX - x, localY = screenY - y;
+    if (!Front().StepRow(localX, localY, dy)) return false;
+    screenX = x + localX;
+    screenY = y + localY;
+    return true;
+}
+
+bool CanNavigateTo(int screenX, int screenY)
+{
+    if (g_help) return false;
+    if (!g_open) return pm::CanNavigateTo(screenX, screenY);
+    if (!Available()) return false;
+    int x = 0, y = 0;
+    g_game->pause.origin(&x, &y);
+    return Front().CanNavigateTo(screenX - x, screenY - y);
+}
+
 bool IsOpen()
 {
-    return g_open || pm::IsOpen();
+    return g_help || g_open || pm::IsOpen();
 }
 
 bool WindowOpen()
@@ -457,7 +507,7 @@ bool PauseOptionsKey(unsigned vk, unsigned mods)
 
 void OnPresent(unsigned long caller)
 {
-    if (!g_open) {
+    if (!g_open && !g_help) {
         pm::OnPresent(caller); // the pause menu alone
         return;
     }

@@ -61,6 +61,7 @@ bool Available(); // attached and not switched off after an error
 // false: not available.
 bool Open(std::string title, std::vector<std::string> items);
 bool Reopen(); // again with the last title and items (a confirmation answered No)
+bool CanNavigateTo(int screenX, int screenY); // screen coordinates, active controls only
 bool IsOpen();
 void Close(const char *why); // logged as "pause menu: closed (why)"; the screen is drawn again
 

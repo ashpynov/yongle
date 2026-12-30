@@ -1,0 +1,46 @@
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Сборка библиотек",
+      "type": "process",
+      "command": "${env:ProgramFiles}/Microsoft Visual Studio/18/Community/Common7/IDE/CommonExtensions/Microsoft/CMake/CMake/bin/cmake.exe",
+      "args": [
+        "--build",
+        "${workspaceFolder}/build/gamepad",
+        "--target",
+        "ddraw",
+        "--parallel",
+        "8"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}",
+        "env": {
+          "PATH": "${workspaceFolder}/.work/toolchain/llvm-mingw-20261006-ucrt-x86_64/bin;${env:PATH}"
+        }
+      },
+      "group": {
+        "kind": "build",
+        "isDefault": true
+      },
+      "problemMatcher": "$gcc"
+    },
+    {
+      "label": "Сборка и установка в игру",
+      "type": "process",
+      "command": "powershell.exe",
+      "args": [
+        "-NoProfile",
+        "-Command",
+        "$ErrorActionPreference = 'Stop'; foreach ($file in 'ddraw.dll', 'ddraw.syms') { Copy-Item -LiteralPath \"build/gamepad/$file\" -Destination \"C:/Games/Emperor - Rise of the Middle Kingdom/$file\" -Force }"
+      ],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "dependsOn": "Сборка библиотек",
+      "dependsOrder": "sequence",
+      "group": "build",
+      "problemMatcher": []
+    }
+  ]
+}

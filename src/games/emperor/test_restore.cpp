@@ -29,6 +29,8 @@
 #include "core/options/window.h"
 #include "core/settings/settings.h"
 #include "games/emperor/china_map.h"
+#include "games/emperor/build_selection.h"
+#include "games/emperor/navigation.h"
 #include "games/emperor/keys.h"
 #include "games/emperor/message_box.h"
 #include "games/emperor/emperor.h"
@@ -106,6 +108,8 @@ using MouseFilter = bool (*)(UINT, WPARAM, int, int);
 void SetMouseFilter(MouseFilter) {}
 void HideCursor(bool) {} // drag scrolling: no game window here (its own offline test is test_drag)
 HWND GameWindow() { return nullptr; }
+POINT ClientToMode(POINT p) { return p; }
+POINT ModeToClient(POINT p) { return p; }
 struct Placement;
 bool ModePlacement(Placement *) { return false; }
 bool Windowed() { return false; }
@@ -2260,6 +2264,14 @@ void KeyBindings()
     Check(k::TranslateForTest(WM_KEYDOWN, 'R', 1) && d::g_sentCount == 1 && d::g_sent[0].w == 'R' &&
               k::KeyStateForTest('R', 0) == static_cast<SHORT>(0x8001) && k::KeyStateForTest('R', 0) == 0,
           "keys: R: the game gets R, and its poll says pressed once");
+    bind("rotate_building", "T");
+    d::g_sentCount = 0;
+    Check(core::input::keys::Invoke("rotate_building") && d::g_sentCount == 1 && d::g_sent[0].m == WM_KEYDOWN &&
+              d::g_sent[0].w == 'R' && k::KeyStateForTest('R', 0) == static_cast<SHORT>(0x8001) &&
+              k::KeyStateForTest('R', 0) == 0,
+          "keys: gamepad rotate action sends native R plus one poll pulse, even after rebinding");
+    Check(!core::input::keys::Invoke("missing_action"), "keys: unknown invoked action is ignored");
+    bind("rotate_building", "R");
     Check(k::KeyStateForTest('Q', static_cast<SHORT>(0x8000)) == static_cast<SHORT>(0x8000), "keys: other polls as they are");
     d::g_sentCount = 0;
     Check(k::TranslateForTest(WM_KEYDOWN, VK_SPACE, 1) && d::g_sentCount == 1 && d::g_sent[0].m == WM_CHAR &&
@@ -3222,11 +3234,774 @@ void SidePanelFrame()
           "the leather left of it, above and below");
 }
 
+int g_navigationCancels = 0;
+void __cdecl FakeNavigationCancel()
+{
+    ++g_navigationCancels;
+    At<int>(0x88ebdc) = 0;
+    At<int>(0x88ebd8) = 0;
+    At<char>(0x10de045) = 1;
+}
+int __fastcall FakeNavigationImageId(void *, void *, int group) { return group; }
+void __fastcall FakeNavigationImageSize(void *, void *, int, int *width, int *height) { *width = *height = 24; }
+void NavigationLayouts()
+{
+    namespace nav = core::input::navigation;
+    namespace en = emperor::navigation;
+    At<int>(0x10de01c) = 1024;
+    At<int>(0x10de018) = 768;
+    At<char>(0x10de045) = 0x3f;
+    unsigned char text[4 * 28]{};
+    auto word = [&](int row, int offset, short value) { std::memcpy(text + row * 28 + offset, &value, 2); };
+    auto callback = [&](int row) { unsigned address = 0x40fc20; std::memcpy(text + row * 28 + 8, &address, 4); };
+    for (int i = 0; i < 4; ++i) {
+        word(i, 0, 10); word(i, 2, static_cast<short>(20 + i * 40));
+        word(i, 4, 110); word(i, 6, static_cast<short>(45 + i * 40));
+        text[i * 28 + 19] = static_cast<unsigned char>(i);
+        callback(i);
+    }
+    auto buttons = en::ReadButtonsForTest(2, 200, 100, text, 4);
+    Check(buttons.size() == 4 && buttons[0].bounds == nav::Rect{210, 120, 100, 25},
+          "navigation: release/kind-0 dialog buttons retained, actual origin and bounds");
+    std::vector<nav::Rect> bounds;
+    for (const auto &b : buttons) bounds.push_back(b.bounds);
+    Check(nav::Closest(bounds, {235, 132}, 0, 1) == 1 && nav::Closest(bounds, {260, 212}, 0, 1) == 3,
+          "navigation: DPAD traverses the formerly filtered dialog controls");
+    bool centred = true;
+    for (const auto &button : buttons) {
+        centred = centred && button.kind == nav::TargetKind::Button && button.Aim().x == 260 &&
+                  button.Aim().y == button.bounds.Center().y;
+    }
+    Check(centred, "navigation: request/gift dialog buttons stay centred for every press/release kind");
+    unsigned char menu[16]{};
+    const short menuLeft = 210, menuRight = 310, menuTop = 120;
+    const unsigned items = 1, count = 1;
+    std::memcpy(menu, &menuLeft, 2); std::memcpy(menu + 2, &menuRight, 2); std::memcpy(menu + 4, &menuTop, 2);
+    std::memcpy(menu + 8, &items, 4); std::memcpy(menu + 12, &count, 4);
+    auto menuTargets = en::ReadButtonsForTest(3, 0, 0, menu, 1);
+    Check(menuTargets.size() == 1 && menuTargets[0].kind == nav::TargetKind::TextRow &&
+          menuTargets[0].Aim().x == 235 && menuTargets[0].Aim().y == 129,
+          "navigation: explicitly identified menu text retains left-quarter aiming");
+    std::memset(text + 28 + 8, 0, 8);
+    buttons = en::ReadButtonsForTest(2, 200, 100, text, 4);
+    Check(buttons.size() == 3, "navigation: no callbacks means no target");
+    const auto listTest = [](DWORD table, int rows, DWORD count, DWORD first, DWORD scrollbar) {
+        for (int i = 0; i <= rows; ++i) {
+            const DWORD record = table + 28 * i;
+            At<short>(record) = 10;
+            At<short>(record + 2) = static_cast<short>(i * 16);
+            At<short>(record + 4) = 210;
+            At<short>(record + 6) = static_cast<short>(i * 16 + 16);
+            At<DWORD>(record + 8) = 0x40fc20;
+        }
+        auto capture = [&] { return en::ReadButtonsForTest(2, 0, 0, core::site::At<void>(table), rows + 1); };
+        At<int>(first) = 0;
+        At<int>(count) = 0;
+        auto list = capture();
+        Check(list.size() == 1 && list.back().kind == nav::TargetKind::Button,
+              "navigation: empty list keeps the action button below it");
+        At<int>(count) = 2;
+        list = capture();
+        nav::Point aim;
+        Check(list.size() == 3 && en::StepListForTest({20, 8}, 1, aim) && aim.x == 60 && aim.y == 24 &&
+              !en::StepListForTest(aim, 1, aim), "navigation: skip unused list slots and allow leaving the last item");
+        At<int>(count) = rows + 1;
+        list = capture();
+        const nav::Point bottom{60, rows * 16.0 - 8};
+        Check(en::StepListForTest(bottom, 1, aim) && aim.y == bottom.y && At<int>(first) == 1 &&
+              At<int>(scrollbar + 0x14) == 1 && At<char>(0x10de036) && !en::StepListForTest(bottom, 1, aim),
+              "navigation: scroll down one record at the viewport edge and stop at the end");
+        Check(en::StepListForTest({60, 8}, -1, aim) && aim.y == 8 && At<int>(first) == 0 &&
+              At<int>(scrollbar + 0x14) == 0 && !en::StepListForTest(aim, -1, aim),
+              "navigation: scroll back to the first record without wrapping");
+    };
+    listTest(0x85d550, 12, 0x1312df0, 0x1312e08, 0x1312d68);
+    listTest(0x81bbc0, 10, 0x88ebec, 0x88ebe8, 0x1159778);
+    Check(en::ReadButtonsForTest(2, 0, 0, reinterpret_cast<void *>(1), 257).empty(),
+          "navigation: oversized native table rejected before reading it");
+    Thunk(0x408170, reinterpret_cast<void *>(&FakeNavigationImageId));
+    Thunk(0x5cd800, reinterpret_cast<void *>(&FakeNavigationImageSize));
+    unsigned char image[28]{};
+    int group = 24; unsigned callbackAddress = 0x40fc20;
+    std::memcpy(image + 4, &group, 4); std::memcpy(image + 8, &callbackAddress, 4);
+    buttons = en::ReadButtonsForTest(1, 200, 300, image, 1);
+    Check(buttons.size() == 1 && buttons[0].bounds == nav::Rect{200, 300, 24, 24} && buttons[0].Aim().x == 212,
+          "navigation: kind-0 image control uses its real image size");
+    unsigned char wide[3 * 40]{};
+    for (int i = 0; i < 3; ++i) {
+        short size = 24;
+        std::memcpy(wide + i * 40 + 4, &size, 2); std::memcpy(wide + i * 40 + 6, &size, 2);
+        std::memcpy(wide + i * 40 + 16, &callbackAddress, 4);
+        wide[i * 40 + 24] = static_cast<unsigned char>(i);
+    }
+    buttons = en::ReadButtonsForTest(4, 400, 300, wide, 3);
+    Check(buttons.size() == 1 && buttons[0].bounds == nav::Rect{400, 300, 24, 24},
+          "navigation: native wide input captures active controls, skips disabled/right-only states");
+    At<char>(0x10de045) = 7;
+    At<int>(0x88ec40) = 6;
+    unsigned char view[0x160]{};
+    const short boundsView[] = {-26, -7, 184, 15};
+    std::memcpy(view + 0x144, boundsView, sizeof(boundsView));
+    const DWORD toggle = 0x406e80;
+    std::memcpy(view + 0x14c, &toggle, 4);
+    buttons = en::ReadButtonsForTest(5, 200, 520, view, 1);
+    Check(buttons.size() == 1 && buttons[0].bounds == nav::Rect{174, 513, 210, 22} &&
+          buttons[0].Aim().x == 279 && buttons[0].Aim().y == 524,
+          "Commerce: View Traders / View Commodities uses the embedded hit rectangle");
+    int grid[0xb4 / 4]{};
+    grid[1] = 16; grid[2] = 100; grid[3] = 528; grid[0x14 / 4] = 24;
+    grid[0x44 / 4] = 18; grid[0x4c / 4] = 16;
+    int &firstRow = grid[0x48 / 4];
+    unsigned char arrows[16 * 28]{};
+    for (short i = 0; i < 16; ++i) {
+        const short y = static_cast<short>(24 * i);
+        std::memcpy(arrows + i * 28 + 2, &y, 2);
+        std::memcpy(arrows + i * 28 + 4, &group, 4);
+        std::memcpy(arrows + i * 28 + 8, &callbackAddress, 4);
+    }
+    en::ReadButtonsForTest(1, 165, 97, arrows, 16);
+    en::ReportListForTest(grid);
+    nav::Point aim;
+    Check(en::StepListForTest({177, 445}, 1, aim) && aim.x == 177 && aim.y == 469,
+          "Commerce: move down in the same price column");
+    Check(en::StepListForTest({177, 469}, 1, aim) && aim.y == 469 && firstRow == 0,
+          "Commerce: request a scroll at the last visible arrow");
+    en::BeginGamePass();
+    en::ReportListForTest(grid);
+    Check(firstRow == 1 && en::StepListForTest({177, 469}, 1, aim), "Commerce: next live pass advances one commodity");
+    en::ReportListForTest(grid);
+    Check(firstRow == 2 && !en::StepListForTest({177, 469}, 1, aim) &&
+          nav::Closest(std::vector<nav::Rect>{{165, 457, 24, 24}, {174, 513, 210, 22}}, {177, 469}, 0, 1) == 1,
+          "Commerce: at the last commodity Down can reach the view switch");
+    Check(en::StepListForTest({177, 109}, -1, aim), "Commerce: Up at first visible arrow requests reverse scroll");
+    en::ReportListForTest(grid);
+    Check(firstRow == 1, "Commerce: reverse scroll moves one commodity");
+    Check(en::StepListForTest({177, 469}, 1, aim), "Commerce: pending scroll before changing view");
+    At<unsigned char>(0x88f1c8) = 1;
+    en::ReportListForTest(grid);
+    Check(firstRow == 1, "Commerce: switching to Traders discards pending Commodities scroll even if the address is reused");
+    At<unsigned char>(0x88f1c8) = 0;
+    At<char>(0x10de045) = 1;
+    At<int>(0x88ebdc) = 22;
+    Thunk(0x404880, reinterpret_cast<void *>(&FakeNavigationCancel));
+    emperor::build_selection::OnCursorNavigated(false);
+    Check(g_navigationCancels == 0 && At<int>(0x88ebdc) == 22, "navigation: no target retains selected construction");
+    emperor::build_selection::OnCursorNavigated(true);
+    Check(g_navigationCancels == 1 && At<int>(0x88ebdc) == 0, "navigation: reaching a button cancels city placement natively");
+    At<char>(0x10de045) = 0x3f; At<int>(0x88ebdc) = 22;
+    emperor::build_selection::OnCursorNavigated(true);
+    Check(g_navigationCancels == 1 && At<char>(0x10de045) == 0x3f,
+          "navigation: a reached dialog control never closes its dialog");
+}
+
+struct ConstructionPainter : core::options::Painter {
+    struct Label { std::string text; int x, y; core::options::Font font; };
+    std::vector<Label> labels;
+    int boxes = 0, top = -1, left = -1, width = 0, height = 0;
+    void Panel(int, int, int, int) override {}
+    void Inset(int x, int y, int w, int h) override { ++boxes; left = x; top = y; width = w; height = h; }
+    void ButtonBar(int, int, int, int) override {}
+    void Frame(int, int, int, int) override {}
+    void Strip(int, int, int) override {}
+    void Check(int, int, bool) override {}
+    void ArrowButton(int, int, core::options::Arrow, core::options::ArrowState) override {}
+    void Knob(int, int) override {}
+    void Thumb(int, int) override {}
+    void Line(int, int, int) override {}
+    void Text(const char *text, int x, int y, core::options::Font font) override { labels.push_back({text, x, y, font}); }
+    int TextWidth(const char *text, core::options::Font) override { return static_cast<int>(std::strlen(text)) * 7; }
+    void TipBox(int, int, int, int) override {}
+};
+void GamepadHelp()
+{
+    using F = core::options::Font;
+    At<int>(0x10de008) = 1024;
+    ConstructionPainter p;
+    emperor::options_window::DrawGamepadHelp(p);
+    int headers = 0, buttons = 0, actions = 0;
+    bool inside = true, wording = true;
+    for (const auto &label : p.labels) {
+        if (label.text == "Gamepad Control") continue;
+        const int right = label.x < 320 ? 312 : 328 + p.width;
+        inside = inside && label.x >= p.labels[2].x - 12 && label.x + p.TextWidth(label.text.c_str(), label.font) <= right &&
+                 label.y >= 48 && label.y + 16 <= 464;
+        wording = wording && label.text != "Close guide" &&
+                  label.text.find("D-pad") == std::string::npos;
+        if (label.font == F::Gold || label.font == F::SideRowValue) {
+            if (label.text == "General" || label.text == "Hold Right Trigger - Construction" ||
+                label.text == "Hold Left Trigger - Ministries and View") ++headers;
+            else ++buttons;
+        }
+        else if (label.font == F::Normal || label.font == F::Small) ++actions;
+    }
+    Check(p.boxes == 3 && headers == 3 && buttons == 28 && actions == buttons + 6 && inside,
+          "gamepad help: three panels, gold headings and controls, white descriptions inside the window");
+    bool aligned = true;
+    for (int i = 3; i <= 27; i += 2) aligned = aligned && p.labels[i].x == p.labels[3].x;
+    Check(aligned, "gamepad help: A and B descriptions share the General description column");
+    Check(wording && p.labels.size() == 66 && p.labels[0].text == "Gamepad Control" &&
+          p.labels[2].text == "Left Stick" && p.labels[4].text == "A" && p.labels[5].text == "Build or Inspect or Left-click" &&
+          p.labels[6].text == "B" && p.labels[7].text == "Back or Inspect or Right-click" &&
+          p.labels[8].text == "LS click" && p.labels[9].text == "Normal view" &&
+          p.labels[61].text == "Left or Right Stick" && p.labels[63].text == "Left or Right Trigger" &&
+          p.labels[65].text == "Left or Right Bumper" && p.labels[0].font == F::DialogTitle &&
+          p.labels[5].font == F::Normal && p.labels[7].font == F::Normal && p.labels[60].font == F::Normal,
+          "gamepad help: title, General shortcut order and controller legend");
+}
+std::vector<int> g_constructionTools[11];
+int g_preparedConstruction = 0, g_constructionChooses = 0;
+void __cdecl FakeConstructionPrepare(int category) { g_preparedConstruction = category; }
+void __cdecl FakeConstructionRefresh()
+{
+    const auto &tools = g_constructionTools[g_preparedConstruction];
+    for (int slot = 1; slot <= 32; ++slot) {
+        const int tool = slot <= static_cast<int>(tools.size()) ? tools[slot - 1] : 0;
+        At<int>(0x821164 + (slot - 1) * 4) = tool;
+        At<int>(0xa610c4 + (slot - 1) * 4) = tool != 0;
+    }
+}
+void __cdecl FakeConstructionCategory(int category)
+{
+    At<int>(0x115f594) = category;
+    FakeConstructionPrepare(category);
+    FakeConstructionRefresh();
+}
+int __cdecl FakeConstructionChild(int) { return -1; }
+void __cdecl FakeConstructionChoose()
+{
+    ++g_constructionChooses;
+    At<int>(0x88ebdc) = At<int>(0x821164 + (At<int>(0x10c6f60) - 1) * 4);
+}
+const char *__cdecl FakeLongConstructionName(int group, int index)
+{
+    if (group == 28 && index == 140) return "A very long building name that must fit in a narrow construction notice without hiding its counter";
+    return FakeLangE(group, index);
+}
+void PrepareInformationWindows();
+int g_tradePartner = 2, g_tradeCity = 9, g_tradeChooses = 0;
+bool __cdecl FakeTradeOpen(int partner) { return partner == g_tradePartner; }
+bool __cdecl FakeTradeKind(int, int menu) { return menu == 7; }
+int __cdecl FakeTradeCity(int) { return g_tradeCity; }
+const char *__fastcall FakeTradeName(const void *city, void *)
+{
+    return city == core::site::At<void>(0xc07b80 + 9 * 0x3c00) ? "Changan" : "Wrong city";
+}
+int __cdecl FakeTradeChild(int tool) { return tool == 1007 ? 7 : tool == 1019 ? 19 : -1; }
+void __cdecl FakeTradeRefresh()
+{
+    for (int menu : {0, 7, 19}) for (int slot = 0; slot < 32; ++slot) {
+        At<int>(0x821164 + (menu * 32 + slot) * 4) = 0;
+        At<int>(0xa610c4 + (menu * 32 + slot) * 4) = 1;
+    }
+    At<int>(0x821164) = 1007;
+    At<int>(0x821168) = 1019;
+    for (int menu : {7, 19}) for (int slot = 0; slot < 4; ++slot)
+        At<int>(0x821164 + (menu * 32 + slot) * 4) = slot + 1;
+}
+void __cdecl FakeTradeCategory(int category)
+{
+    At<int>(0x115f594) = category;
+    FakeTradeRefresh();
+}
+void __cdecl FakeTradeChoose()
+{
+    ++g_tradeChooses;
+    Check(At<int>(0xa59a08) == 7 && At<int>(0x10c6f60) == 3,
+          "Trading Station: native callback receives the original partner slot");
+    At<int>(0x88ebdc) = 58;
+    At<int>(0x88ebc0) = g_tradeCity;
+}
+void TradingSelection()
+{
+    namespace bs = emperor::build_selection;
+    Thunk(0x404880, reinterpret_cast<void *>(&FakeNavigationCancel));
+    Thunk(0x53aa40, reinterpret_cast<void *>(&FakeTradeCategory));
+    Thunk(0x53a760, reinterpret_cast<void *>(&FakeConstructionPrepare));
+    Thunk(0x403920, reinterpret_cast<void *>(&FakeTradeRefresh));
+    Thunk(0x403c80, reinterpret_cast<void *>(&FakeTradeChild));
+    Thunk(0x404040, reinterpret_cast<void *>(&FakeTradeChoose));
+    Thunk(0x5db9c0, reinterpret_cast<void *>(&FakeTradeOpen));
+    Thunk(0x402890, reinterpret_cast<void *>(&FakeTradeKind));
+    Thunk(0x5db960, reinterpret_cast<void *>(&FakeTradeCity));
+    Thunk(0x4451c0, reinterpret_cast<void *>(&FakeTradeName));
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeLangE));
+    emperor::options_original::AttachForTest();
+    At<char>(0x10de045) = 1;
+    At<int>(0x115f594) = 3;
+    At<unsigned char>(0x1312473) = 1;
+    bs::StepConstruction(false, 1);
+    ConstructionPainter p;
+    bs::DrawNoticesForTest(p, 900, 0);
+    Check(g_tradeChooses == 1 && At<int>(0x88ebc0) == 9 && p.labels.size() == 2 &&
+          p.labels[1].text == "28,58 - Changan", "Trading Station: only open land partner selected and city named");
+    for (int i = 0; i < 4; ++i) bs::StepConstruction(false, 1);
+    bs::StepConstruction(false, -1);
+    Check(g_tradeChooses == 1, "Trading Station: closed routes and sea partners never become extra variants");
+    bs::OnCursorNavigated(true);
+    g_tradeCity = -1;
+    bs::StepConstruction(false, 1);
+    Check(g_tradeChooses == 1 && At<int>(0x88ebdc) == 0, "Trading Station: invalid city never reaches native placement");
+    g_tradePartner = -1;
+    bs::StepConstruction(false, 1);
+    Check(g_tradeChooses == 1, "Trading Station: no available route leaves placement inactive");
+}
+void ConstructionSelection()
+{
+    namespace bs = emperor::build_selection;
+    Thunk(0x404880, reinterpret_cast<void *>(&FakeNavigationCancel));
+    Thunk(0x53aa40, reinterpret_cast<void *>(&FakeConstructionCategory));
+    Thunk(0x53a760, reinterpret_cast<void *>(&FakeConstructionPrepare));
+    Thunk(0x403920, reinterpret_cast<void *>(&FakeConstructionRefresh));
+    Thunk(0x403c80, reinterpret_cast<void *>(&FakeConstructionChild));
+    Thunk(0x404040, reinterpret_cast<void *>(&FakeConstructionChoose));
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeLangE));
+    emperor::options_original::AttachForTest();
+    g_constructionTools[0] = {2, 11}; g_constructionTools[2] = {31, 32};
+    g_constructionTools[3] = {99}; g_constructionTools[10] = {160};
+    for (int c : {0, 1, 2, 10}) At<unsigned char>(0x1312470 + c) = 1;
+    At<char>(0x10de045) = 1;
+    bs::StepConstruction(true, -1);
+    Check(At<int>(0x88ebdc) == 2 && At<int>(0x115f594) == 0,
+          "construction: RT+Up on Population with nothing active selects the first category building");
+    ConstructionPainter painter;
+    bs::DrawNoticesForTest(painter, 900, 0);
+    Check(painter.boxes == 1 && painter.top == 48 && painter.labels.size() == 2 &&
+          painter.labels[0].font == core::options::Font::Gold && painter.labels[1].font == core::options::Font::Normal &&
+          painter.labels[0].y < painter.labels[1].y,
+          "construction notice: top, exactly two rows, category gold above building white");
+    Check(painter.labels.size() == 2 && painter.labels[0].text == "88,0" && painter.labels[1].text == "28,2",
+          "construction notice: native category name and original building name without a counter");
+    bool leftAligned = true;
+    for (const auto &label : painter.labels)
+        leftAligned = leftAligned && label.x == painter.left + 12;
+    Check(painter.width <= 360 && painter.width < 560 && painter.left == (900 - painter.width) / 2 && leftAligned,
+          "construction notice: compact centred box with both texts aligned left");
+    ConstructionPainter expired;
+    bs::DrawNoticesForTest(expired, 900, GetTickCount64() + 3000);
+    Check(expired.boxes == 0 && expired.labels.empty() && At<int>(0x88ebdc) == 2,
+          "construction notice: disappears after three seconds without cancelling construction");
+    bs::StepConstruction(false, 1);
+    Check(At<int>(0x88ebdc) == 11, "construction: next still advances after the notice expires");
+    for (bool category : {false, true}) for (int delta : {-1, 1}) {
+        bs::OnCursorNavigated(true);
+        At<int>(0x115f594) = 2;
+        bs::StepConstruction(category, delta);
+        Check(At<int>(0x88ebdc) == 11 && At<int>(0x115f594) == 0,
+              "construction: any RT direction restores the previous building and category before stepping");
+    }
+    ConstructionPainter second;
+    bs::DrawNoticesForTest(second, 900, 0);
+    Check(second.labels.size() == 2 && second.labels[1].text == "28,11", "construction notice: selected building name has no counter");
+    const int firstEnd = g_constructionChooses, cancels = g_navigationCancels;
+    bs::StepConstruction(false, 1);
+    Check(g_constructionChooses == firstEnd && g_navigationCancels == cancels && At<int>(0x88ebdc) == 11,
+          "construction: next at last building neither wraps nor cancels/reselects the tool");
+    bs::StepConstruction(false, -1);
+    const int firstStart = g_constructionChooses;
+    bs::StepConstruction(false, -1); bs::StepConstruction(true, -1);
+    Check(g_constructionChooses == firstStart && At<int>(0x115f594) == 0 && At<int>(0x88ebdc) == 2,
+          "construction: previous stops at first building and first category");
+    bs::OnCursorNavigated(true); bs::StepConstruction(false, -1);
+    Check(At<int>(0x88ebdc) == 2, "construction: first building is reactivated at the left boundary after cancellation");
+    bs::OnCursorNavigated(true); bs::StepConstruction(true, -1);
+    Check(At<int>(0x88ebdc) == 2 && At<int>(0x115f594) == 0,
+          "construction: first category is reactivated at the upper boundary after cancellation");
+    bs::StepConstruction(true, 1);
+    Check(At<int>(0x115f594) == 2 && At<int>(0x88ebdc) == 31,
+          "construction: next category skips empty categories");
+    bs::StepConstruction(false, 1);
+    const int secondEnd = g_constructionChooses;
+    bs::StepConstruction(false, 1);
+    Check(g_constructionChooses == secondEnd && At<int>(0x115f594) == 2 && At<int>(0x88ebdc) == 32,
+          "construction: last building never advances to another category");
+    bs::OnCursorNavigated(true); bs::StepConstruction(false, 1);
+    Check(At<int>(0x88ebdc) == 32 && At<int>(0x115f594) == 2,
+          "construction: last building is reactivated at right boundary after cancellation");
+    bs::StepConstruction(true, 1);
+    Check(At<int>(0x115f594) == 10 && At<int>(0x88ebdc) == 160, "construction: category skips mission-locked entries");
+    const int lastEnd = g_constructionChooses;
+    bs::StepConstruction(true, 1);
+    Check(g_constructionChooses == lastEnd && At<int>(0x115f594) == 10 && At<int>(0x88ebdc) == 160,
+          "construction: last category never wraps to first");
+    bs::OnCursorNavigated(true); bs::StepConstruction(true, 1);
+    Check(At<int>(0x88ebdc) == 160 && At<int>(0x115f594) == 10,
+          "construction: last category is reactivated at lower boundary after cancellation");
+    bs::StepConstruction(true, -1);
+    Check(At<int>(0x115f594) == 2 && At<int>(0x88ebdc) == 32, "construction: reverse category selection remembers its building");
+    g_constructionTools[2] = {31}; bs::StepConstruction(false, -1);
+    Check(At<int>(0x88ebdc) == 31, "construction: removed variants do not leave a stale index");
+    g_constructionTools[2].clear(); const int emptyBefore = g_constructionChooses;
+    bs::StepConstruction(false, 1);
+    Check(g_constructionChooses == emptyBefore && At<int>(0x115f594) == 2 && At<int>(0x88ebdc) == 31,
+          "construction: empty building list stays in the same category and preserves the tool");
+    // Standalone tools must use game strings, even if they appeared in a category traversal.
+    g_constructionTools[2] = {22, 23, 126};
+    for (const auto &expected : {"28,22", "68,30", "28,126"}) {
+        bs::StepConstruction(false, 1);
+        ConstructionPainter tool;
+        bs::DrawNoticesForTest(tool, 900, 0);
+        Check(tool.labels.size() == 1 && tool.labels[0].text == expected &&
+              tool.labels[0].font == core::options::Font::Normal && tool.height == 40,
+              "construction notice: standalone tool uses one white game string, without category or counter");
+        Check(tool.labels.size() == 1 && tool.labels[0].x == tool.left + 12,
+              "construction notice: standalone tool text is aligned left");
+    }
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeLongConstructionName));
+    g_constructionTools[2] = {140}; bs::StepConstruction(false, 1);
+    ConstructionPainter narrow;
+    bs::DrawNoticesForTest(narrow, 320, 0);
+    Check(narrow.labels.size() == 2 && narrow.width <= 288 && narrow.labels[1].text.ends_with("...") &&
+          narrow.TextWidth(narrow.labels[1].text.c_str(), narrow.labels[1].font) <= narrow.width - 24,
+          "construction notice: long name fits a narrow viewport without a counter");
+    bs::OnCursorNavigated(true);
+    At<int>(0x115f594) = 0;
+    for (int c = 0; c < 11; ++c) At<unsigned char>(0x1312470 + c) = c == 10;
+    bs::StepConstruction(true, -1);
+    Check(At<int>(0x115f594) == 10 && At<int>(0x88ebdc) == 160,
+          "construction: boundary activation skips unavailable endpoint categories");
+    bs::OnCursorNavigated(true); At<int>(0x115f594) = 0;
+    for (int c = 0; c < 11; ++c) {
+        At<unsigned char>(0x1312470 + c) = 1;
+        g_constructionTools[c] = {200 + c};
+    }
+    for (int c = 0; c < 11; ++c) {
+        bs::StepConstruction(c != 0, c == 0 ? -1 : 1);
+        ConstructionPainter category;
+        bs::DrawNoticesForTest(category, 900, 0);
+        Check(category.labels.size() == 2 && category.labels[0].text == "88," + std::to_string(c),
+              "construction notice: every category uses its corresponding native translated category name");
+    }
+    PrepareInformationWindows();
+    Thunk(0x53aa40, reinterpret_cast<void *>(&FakeConstructionCategory));
+    bs::StepInformation(-1);
+    bs::StepInformation(-1);
+    Check(At<int>(0x115f594) == 8, "mode switch: navigate to a different ministry");
+    bs::StepConstruction(true, -1);
+    Check(At<char>(0x10de045) == 1 && At<int>(0x115f594) == 10 && At<int>(0x88ebdc) == 210,
+          "mode switch: RT+Up restores construction without stepping");
+    bs::StepInformation(1);
+    Check(At<char>(0x10de045) == 7 && At<int>(0x115f594) == 8 && At<int>(0x88ec40) == 2,
+          "mode switch: LT+Down restores the previous report without stepping");
+}
+int g_mapReturns = 0;
+void __cdecl FakeMapReturn() { ++g_mapReturns; At<char>(0x10de045) = 1; }
+void MapBackButton()
+{
+    namespace bs = emperor::build_selection;
+    Thunk(0x406cc0, reinterpret_cast<void *>(&FakeMapReturn));
+    At<char>(0x10de045) = 0x14;
+    At<DWORD>(0xa59a48) = 0x855000;
+    Check(!bs::BackFromMap() && g_mapReturns == 0 && At<char>(0x10de045) == 0x14,
+          "map B: open drop-down keeps normal right click and the map");
+    At<DWORD>(0xa59a48) = 0;
+    for (int screen : {0x16, 0x1e, 0x1a, 0x54, 7, 8, 1}) {
+        At<char>(0x10de045) = static_cast<char>(screen);
+        Check(!bs::BackFromMap() && g_mapReturns == 0, "map B: other screens and dialogs keep normal right click");
+    }
+    At<char>(0x10de045) = 0x14; At<int>(0x88ec38) = 1;
+    Check(!bs::BackFromMap() && g_mapReturns == 0, "map B: editor is not affected");
+    At<int>(0x88ec38) = 0;
+    At<int>(0xc5d0d8) = 4; At<int>(0x82b7cc) = 2;
+    Check(!bs::BackFromMap() && g_mapReturns == 0, "map B: selected city/army contextual panel keeps native right click first");
+    At<int>(0xc5d0d8) = 0;
+    Check(!bs::BackFromMap() && g_mapReturns == 0, "map B: secondary map selection keeps native right click first");
+    At<int>(0x82b7cc) = -1;
+    Check(bs::BackFromMap() && g_mapReturns == 1 && At<char>(0x10de045) == 1,
+          "map B: no other dialog/menu invokes native return");
+    Check(!bs::BackFromMap() && g_mapReturns == 1, "map B: city input is not consumed");
+}
+int g_overlayCalls = 0, g_overlayRejected = -1;
+void __cdecl FakeOverlayHotkey(int category, int overlay)
+{
+    ++g_overlayCalls;
+    if (overlay == g_overlayRejected) return;
+    At<int>(0x115f594) = category;
+    At<int>(0x115f73c) = At<int>(0x115f738);
+    At<int>(0x115f738) = At<int>(0x115f738) == overlay ? 0 : overlay;
+}
+void __cdecl FakeOverlayToggle()
+{
+    const int previous = At<int>(0x115f738);
+    At<int>(0x115f738) = previous ? 0 : At<int>(0x115f73c);
+    At<int>(0x115f73c) = previous;
+}
+void OverlayShortcuts()
+{
+    namespace bs = emperor::build_selection;
+    Thunk(0x5278b0, reinterpret_cast<void *>(&FakeLangE));
+    emperor::options_original::AttachForTest();
+    Thunk(0x4765f0, reinterpret_cast<void *>(&FakeOverlayHotkey));
+    Thunk(0x53a380, reinterpret_cast<void *>(&FakeOverlayToggle));
+    for (int c = 0; c < 11; ++c) At<unsigned char>(0x1312470 + c) = 1;
+    At<char>(0x10de045) = 1;
+    bs::StepOverlay(1);
+    Check(At<int>(0x115f738) == 1 && At<int>(0x115f594) == 0, "overlay: first next selects Supplies with its native category");
+    bs::StepOverlay(-1);
+    Check(At<int>(0x115f738) == 1, "overlay: previous stops at the first layer");
+    bs::StepOverlay(0); bs::StepOverlay(-1);
+    Check(At<int>(0x115f738) == 1, "overlay: hidden first layer is activated at previous boundary");
+    At<int>(0x115f738) = 19; const int lastCalls = g_overlayCalls;
+    bs::StepOverlay(1);
+    Check(At<int>(0x115f738) == 19 && g_overlayCalls == lastCalls, "overlay: next stops at the last layer without reselecting it");
+    ConstructionPainter edge;
+    bs::DrawNoticesForTest(edge, 900, 0);
+    Check(edge.labels.size() == 1 && edge.labels[0].text == "14,19", "overlay: boundary press displays the endpoint name");
+    bs::StepOverlay(0);
+    Check(At<int>(0x115f738) == 0 && At<int>(0x115f73c) == 19, "overlay: stick click switches off and remembers the layer");
+    bs::StepOverlay(0);
+    Check(At<int>(0x115f738) == 19, "overlay: next stick click restores the layer");
+    bs::StepOverlay(0); bs::StepOverlay(1);
+    Check(At<int>(0x115f738) == 19, "overlay: hidden last layer is activated at next boundary without wrapping");
+    bs::StepOverlay(-1);
+    Check(At<int>(0x115f738) == 18, "overlay: hidden layer advances backwards from remembered layer and enables it");
+    At<int>(0x115f738) = 1;
+    At<unsigned char>(0x1312471) = 0;
+    bs::StepOverlay(1); bs::StepOverlay(1);
+    Check(At<int>(0x115f738) == 4 && At<int>(0x115f594) == 2, "overlay: mission-locked category and all of its variants are skipped");
+    At<unsigned char>(0x1312471) = 1;
+    At<int>(0x115f738) = 3; bs::StepOverlay(1);
+    Check(At<int>(0x115f738) == 22, "overlay: includes the native water-table shortcut");
+    At<int>(0x115f738) = 23; g_overlayRejected = 24; bs::StepOverlay(1);
+    Check(At<int>(0x115f738) == 25 && At<int>(0x115f594) == 7, "overlay: religions are distinct and native rejected layer is skipped");
+    g_overlayRejected = -1;
+    const int before = g_overlayCalls;
+    At<char>(0x10de045) = 7; bs::StepOverlay(1); bs::StepOverlay(0);
+    At<char>(0x10de045) = 9; bs::StepOverlay(-1); bs::StepOverlay(0);
+    At<char>(0x10de045) = 1; At<unsigned char>(0x10de06c) = 1; bs::StepOverlay(1); bs::StepOverlay(0);
+    At<unsigned char>(0x10de06c) = 0; At<int>(0x88ec38) = 1; bs::StepOverlay(1); bs::StepOverlay(0);
+    At<int>(0x88ec38) = 0;
+    Check(g_overlayCalls == before && At<int>(0x115f738) == 25, "overlay: reports, dialogs, dragging and editor ignore shortcuts");
+    for (int c = 0; c < 11; ++c) At<unsigned char>(0x1312470 + c) = 0;
+    bs::StepOverlay(1);
+    Check(g_overlayCalls == before && At<int>(0x115f738) == 25, "overlay: no available layers preserves current state");
+    At<unsigned char>(0x1312470) = 1; At<int>(0x115f738) = 1; g_overlayRejected = 2;
+    bs::StepOverlay(1);
+    Check(At<int>(0x115f738) == 1, "overlay: exhausted available layers preserve current layer");
+}
+int g_summaryOpens = 0, g_mapOpens = 0;
+void __cdecl FakeSummaryOpen()
+{
+    ++g_summaryOpens;
+    At<unsigned char>(0x1e4faa0) = !At<unsigned char>(0x1e4faa0);
+    if (At<unsigned char>(0x1e4faa0)) At<char>(0x10de045) = 8;
+}
+void __cdecl FakeMapOpen() { ++g_mapOpens; At<char>(0x10de045) = 0x14; }
+void OverviewShortcuts()
+{
+    namespace bs = emperor::build_selection;
+    Thunk(0x404880, reinterpret_cast<void *>(&FakeNavigationCancel));
+    Thunk(0x53a4a0, reinterpret_cast<void *>(&FakeSummaryOpen));
+    Thunk(0x406c40, reinterpret_cast<void *>(&FakeMapOpen));
+    At<char>(0x10de045) = 1; At<int>(0x88ebdc) = 22;
+    bs::OpenOverview(false);
+    Check(g_summaryOpens == 1 && g_mapOpens == 0 && At<char>(0x10de045) == 8 && At<int>(0x88ebdc) == 0,
+          "overview: View cancels construction and invokes native summary, not ministry report");
+    bs::OpenOverview(false);
+    Check(g_summaryOpens == 1, "overview: View preserves an already visible summary");
+    bs::OpenOverview(true);
+    Check(g_summaryOpens == 2 && g_mapOpens == 1 && At<char>(0x10de045) == 0x14 && !At<unsigned char>(0x1e4faa0),
+          "overview: map dismisses the active summary object before opening");
+    bs::OpenOverview(true);
+    Check(g_mapOpens == 1, "overview: already open map is left alone");
+    At<char>(0x10de045) = 7; bs::OpenOverview(true);
+    Check(g_mapOpens == 2 && At<char>(0x10de045) == 0x14, "overview: map opens from a ministry report");
+    At<char>(0x10de045) = 9; bs::OpenOverview(false); bs::OpenOverview(true);
+    At<char>(0x10de045) = 8; bs::OpenOverview(false); bs::OpenOverview(true);
+    Check(g_mapOpens == 2 && g_summaryOpens == 2, "overview: unrelated dialogs are not replaced");
+    At<char>(0x10de045) = 1; At<unsigned char>(0x10de06c) = 1;
+    bs::OpenOverview(false); bs::OpenOverview(true);
+    At<unsigned char>(0x10de06c) = 0; At<int>(0x88ec38) = 1;
+    bs::OpenOverview(false); bs::OpenOverview(true);
+    Check(g_mapOpens == 2 && g_summaryOpens == 2, "overview: dragging and editor are left alone");
+}
+int g_informationOpens = 0, g_informationParam = -1, g_informationToggle = -1;
+int g_populationViewChanges = 0, g_commerceViewChanges = 0;
+void __cdecl FakePopulationView()
+{
+    ++g_populationViewChanges;
+    At<int>(0x88ec3c) = !At<int>(0x88ec3c);
+    At<int>(0x85e094) = -1;
+    At<char>(0x10de036) = 1;
+}
+void __cdecl FakeCommerceView()
+{
+    ++g_commerceViewChanges;
+    At<unsigned char>(0x88f1c8) = !At<unsigned char>(0x88f1c8);
+    At<char>(0x10de036) = 1;
+}
+void __cdecl FakeInformationCategory(int category) { At<int>(0x115f594) = category; }
+void __cdecl FakeInformationOpen(int panel)
+{
+    ++g_informationOpens;
+    g_informationParam = At<int>(0x10c6f60);
+    g_informationToggle = At<unsigned char>(0x8157dc);
+    At<int>(0x88ec40) = panel;
+    At<char>(0x10de045) = 7;
+    At<char>(0x115f5a0) = 1;
+}
+void PrepareInformationWindows()
+{
+    const int panels[] = {7, 9, 1, 6, 8, 12, 10, 11, 2, 0, 13};
+    for (int c = 0; c < 11; ++c) {
+        At<int>(0x855d30 + c * 4) = panels[c];
+        At<unsigned char>(0x1312470 + c) = 1;
+    }
+    Thunk(0x404880, reinterpret_cast<void *>(&FakeNavigationCancel));
+    Thunk(0x53aa40, reinterpret_cast<void *>(&FakeInformationCategory));
+    Thunk(0x406d30, reinterpret_cast<void *>(&FakeInformationOpen));
+    Thunk(0x406e50, reinterpret_cast<void *>(&FakePopulationView));
+    Thunk(0x406e80, reinterpret_cast<void *>(&FakeCommerceView));
+}
+void InformationSubviews()
+{
+    namespace bs = emperor::build_selection;
+    PrepareInformationWindows();
+    At<char>(0x10de045) = 1; At<int>(0x115f594) = 0; At<int>(0x88ec3c) = 1;
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 0 && At<int>(0x88ec3c) == 0 && g_populationViewChanges == 1,
+          "information subviews: city opens Population History via native handler despite remembered Society");
+    const int first = g_informationOpens;
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 0 && At<int>(0x88ec3c) == 1 && g_populationViewChanges == 2 &&
+          g_informationOpens == first && At<int>(0x85e094) == -1,
+          "information subviews: Down reaches Population Society without reopening the report");
+    FakeNavigationCancel();
+    At<int>(0x115f594) = 3;
+    At<int>(0x88ec3c) = 0;
+    bs::StepInformation(-1);
+    Check(At<int>(0x115f594) == 0 && At<int>(0x88ec3c) == 1,
+          "information: re-entry restores Society even after the construction category changed");
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 1, "information subviews: Down after Society advances to Agriculture");
+    bs::StepInformation(-1);
+    Check(At<int>(0x115f594) == 0 && At<int>(0x88ec3c) == 1,
+          "information subviews: Up from Agriculture enters Population Society");
+    bs::StepInformation(-1);
+    Check(At<int>(0x88ec3c) == 0, "information subviews: Up from Society reaches History");
+    const int edgeOpens = g_informationOpens, edgeChanges = g_populationViewChanges;
+    bs::StepInformation(-1);
+    Check(At<int>(0x115f594) == 0 && At<int>(0x88ec3c) == 0 &&
+          g_informationOpens == edgeOpens && g_populationViewChanges == edgeChanges,
+          "information subviews: History is the bounded first endpoint, not a toggle or wrap");
+    FakePopulationView(); bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 1, "information subviews: mouse-selected Society participates in the sequence");
+
+    At<char>(0x10de045) = 7; At<int>(0x115f594) = 2; At<int>(0x88ec40) = 1;
+    At<unsigned char>(0x88f1c8) = 1;
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 3 && !At<unsigned char>(0x88f1c8) && g_commerceViewChanges == 1,
+          "information subviews: Down from Industry opens Commodities despite remembered Traders");
+    const int commerceOpens = g_informationOpens;
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 3 && At<unsigned char>(0x88f1c8) &&
+          g_commerceViewChanges == 2 && g_informationOpens == commerceOpens,
+          "information subviews: Down reaches Traders through its native button callback");
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 4, "information subviews: Down after Traders advances to Safety");
+    bs::StepInformation(-1);
+    Check(At<int>(0x115f594) == 3 && At<unsigned char>(0x88f1c8),
+          "information subviews: Up from Safety enters Traders");
+    bs::StepInformation(-1);
+    Check(At<int>(0x115f594) == 3 && !At<unsigned char>(0x88f1c8),
+          "information subviews: Up from Traders reaches Commodities");
+    bs::StepInformation(-1);
+    Check(At<int>(0x115f594) == 2, "information subviews: Up after Commodities advances to Industry");
+    At<int>(0x115f594) = 3; At<int>(0x88ec40) = 6;
+    FakeCommerceView();
+    const int manualOpens = g_informationOpens;
+    bs::StepInformation(-1);
+    Check(At<int>(0x115f594) == 3 && !At<unsigned char>(0x88f1c8) && g_informationOpens == manualOpens,
+          "information subviews: mouse-selected Traders returns to Commodities instead of skipping the report");
+    FakeCommerceView(); bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 4, "information subviews: mouse-selected Traders advances to Safety");
+
+    At<int>(0x115f594) = 0; At<int>(0x88ec40) = 7; At<int>(0x88ec3c) = 0;
+    At<unsigned char>(0x1312471) = 0;
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 0 && At<int>(0x88ec3c) == 1,
+          "information subviews: locked next ministry does not skip the current ministry's second view");
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 2, "information subviews: after Society skips locked Agriculture");
+    bs::StepInformation(-1);
+    Check(At<int>(0x115f594) == 0 && At<int>(0x88ec3c) == 1,
+          "information subviews: reverse traversal skips locked Agriculture and reaches Society");
+    At<int>(0x115f594) = 2; At<int>(0x88ec40) = 1; At<unsigned char>(0x1312473) = 0;
+    const int lockedChanges = g_commerceViewChanges;
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 4 && g_commerceViewChanges == lockedChanges,
+          "information subviews: locked ministry skips all its views");
+    At<char>(0x10de045) = 9;
+    const int dialogOpens = g_informationOpens, dialogChanges = g_commerceViewChanges;
+    bs::StepInformation(-1);
+    Check(g_informationOpens == dialogOpens && g_commerceViewChanges == dialogChanges,
+          "information subviews: unrelated dialog is left alone");
+}
+void InformationWindows()
+{
+    namespace bs = emperor::build_selection;
+    PrepareInformationWindows();
+    At<char>(0x10de045) = 1; At<int>(0x115f594) = 2;
+    At<int>(0x88ebdc) = 35; At<int>(0x10c6f60) = 123; At<unsigned char>(0x8157dc) = 1;
+    bs::StepInformation(1);
+    Check(g_informationOpens == 1 && At<char>(0x10de045) == 7 && At<int>(0x115f594) == 2 && At<int>(0x88ec40) == 1,
+          "information: first chord opens the selected ministry instead of advancing past it");
+    Check(At<int>(0x88ebdc) == 0 && g_informationParam == 1 && g_informationToggle == 0 &&
+          At<int>(0x10c6f60) == 123 && At<unsigned char>(0x8157dc) == 1,
+          "information: native placement cancelled, toggle-close bypassed, temporary callback parameter restored");
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 3 && At<int>(0x88ec40) == 6, "information: next ministry while already open");
+    bs::StepInformation(-1);
+    Check(At<int>(0x115f594) == 2 && At<int>(0x88ec40) == 1, "information: previous ministry while already open");
+    At<int>(0x115f594) = 8; At<int>(0x88ec40) = 2;
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 10 && At<int>(0x88ec40) == 13, "information: aesthetics has no report and is skipped");
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 10 && At<int>(0x88ec40) == 13, "information: next stops at last report");
+    bs::StepInformation(-1);
+    Check(At<int>(0x115f594) == 8, "information: previous skips aesthetics without wrapping");
+    At<int>(0x115f594) = 0; At<int>(0x88ec40) = 7; At<unsigned char>(0x1312471) = 0;
+    const int firstOpens = g_informationOpens;
+    bs::StepInformation(-1);
+    Check(g_informationOpens == firstOpens && At<int>(0x115f594) == 0, "information: previous stops at first report without reopening it");
+    At<char>(0x10de045) = 1; At<int>(0x88ebdc) = 0;
+    bs::StepInformation(-1);
+    Check(g_informationOpens == firstOpens + 1 && At<char>(0x10de045) == 7 && At<int>(0x88ec40) == 7,
+          "information: previous at first category opens its endpoint report when nothing is open");
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 0 && At<int>(0x88ec3c) == 1, "information: Society follows History before moving to another ministry");
+    bs::StepInformation(1);
+    Check(At<int>(0x115f594) == 2, "information: mission-locked ministry is skipped");
+    const int before = g_informationOpens;
+    At<char>(0x10de045) = 9;
+    bs::StepInformation(1);
+    Check(g_informationOpens == before && At<char>(0x10de045) == 9, "information: a building dialog is not replaced");
+    At<char>(0x10de045) = 1; At<unsigned char>(0x10de06c) = 1;
+    bs::StepInformation(1);
+    Check(g_informationOpens == before, "information: no switching while dragging");
+    At<unsigned char>(0x10de06c) = 0; At<int>(0x88ec38) = 1;
+    bs::StepInformation(1);
+    Check(g_informationOpens == before, "information: editor input is left alone");
+    At<int>(0x88ec38) = 0; At<int>(0x88ebdc) = 22;
+    for (int c = 0; c < 11; ++c) At<unsigned char>(0x1312470 + c) = 0;
+    bs::StepInformation(1);
+    Check(g_informationOpens == before && At<int>(0x88ebdc) == 22,
+          "information: no available reports leaves the selected tool intact");
+}
+
 struct Scenario {
     const char *name;
     void (*run)();
 };
 const Scenario kScenarios[] = {
+    {"information_subviews", &InformationSubviews},
+    {"construction_selection", &ConstructionSelection},
+    {"map_back_button", &MapBackButton},
+    {"overlay_shortcuts", &OverlayShortcuts},
+    {"overview_shortcuts", &OverviewShortcuts},
+    {"information_windows", &InformationWindows},
+    {"navigation_layouts", &NavigationLayouts},
+    {"gamepad_help", &GamepadHelp},
+    {"trading_selection", &TradingSelection},
     {"smoke_actions", &SmokeActions},
     {"render_ok", &RenderOk},       {"render_fault", &RenderFault},
     {"convert_fault", &ConvertFault}, {"direction_fault", &DirectionFault},

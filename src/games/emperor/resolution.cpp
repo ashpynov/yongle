@@ -32,6 +32,7 @@
 //   info window position -> the game's own position;
 //   full-screen picture clamp -> that picture is not drawn, then the game's own 1024x768 (where it needs no clamp).
 #include "games/emperor/resolution.h"
+#include "games/emperor/navigation.h"
 
 #include "games/emperor/fullscreen.h"
 #include "games/emperor/scroll.h"
@@ -984,6 +985,7 @@ void __cdecl ButtonsDraw_detour(int x, int y, void *buttons, int count)
         x += g_shift.dx;
         y += g_shift.dy;
     }
+    emperor::navigation::ImageButtons(x, y, buttons, count);
     Original(o_ButtonsDraw, kButtonsDraw)(x, y, buttons, count);
 }
 
@@ -1246,6 +1248,12 @@ void DrawSidebarFiller(bool city)
         core_log("resolution: the space below the sidebar is no longer filled after an error");
     }
     TellAfterSidebar(filled, city);
+}
+
+void InfoNavigationOffset(int *dx, int *dy)
+{
+    *dx = Shifted() && !*kTradePopupOpen ? g_shift.dx : 0;
+    *dy = Shifted() && !*kTradePopupOpen ? g_shift.dy : 0;
 }
 
 bool FrontEnd()

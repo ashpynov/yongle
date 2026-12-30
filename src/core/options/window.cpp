@@ -434,6 +434,59 @@ std::string Window::ValueText(const Row &r, int v) const
 // ---------------------------------------------------------------------------------------------------------------
 // Input
 
+bool Window::CanNavigateTo(int x, int y)
+{
+    if (WaitingForKey()) return false;
+    const auto t = HitTest(x, y);
+    if (t.hit == Hit::None || t.hit == Hit::RowLabel) return false;
+    if (t.hit == Hit::ApplyButton) return Dirty();
+    if (t.hit == Hit::RowButton) return Current().rows[t.index].press != nullptr;
+    return true;
+}
+
+bool Window::StepRow(int &x, int &y, int dy)
+{
+    if (pages_.empty() || WaitingForKey() || confirm_.pending || (dy != -1 && dy != 1) || !Scrolls()) return false;
+    const auto hit = HitTest(x, y);
+    switch (hit.hit) {
+    case Hit::RowLabel: case Hit::RowCheck: case Hit::RowButton: case Hit::KeyStrip: case Hit::KeyStrip2:
+    case Hit::ArrowLess: case Hit::ArrowMore: case Hit::ChoiceValue: case Hit::Track: break;
+    default: return false;
+    }
+    const auto rows = VisibleRows();
+    const int current = static_cast<int>(std::find(rows.begin(), rows.end(), hit.index) - rows.begin());
+    for (int i = current + dy; i >= 0 && i < static_cast<int>(rows.size()); i += dy) {
+        const Row &row = Current().rows[rows[i]];
+        if (row.kind == Kind::Header || row.kind == Kind::Columns || (row.kind == Kind::Button && !row.press)) continue;
+        // Rows have different heights. Reveal the destination with the least possible scrolling.
+        const int before = first_;
+        for (;;) {
+            for (const auto &pl : Layout()) {
+                if (pl.row != rows[i]) continue;
+                y = pl.y + 10;
+                const int right = Right();
+                if (row.kind == Kind::Key)
+                    x = right - kKeyW / 2 - (hit.hit == Hit::KeyStrip2 ? 0 : kKeyW + kKeyGap);
+                else if (row.kind == Kind::Button) x = right - kRowButtonW / 2;
+                else if (row.kind == Kind::Choice)
+                    x = right - (hit.hit == Hit::ArrowMore ? kArrow / 2 : kChoiceW - kArrow / 2);
+                else if (row.kind == Kind::Slider || (row.kind == Kind::CheckSlider && hit.hit != Hit::RowCheck)) {
+                    int left, track, width, end, sy;
+                    SliderGeometry(pl.y, left, track, width, end, sy);
+                    x = (hit.hit == Hit::ArrowMore ? end : left) + kArrow / 2;
+                    y = sy + 10;
+                }
+                else x = Left() + 10;
+                return true;
+            }
+            const int old = first_;
+            ScrollTo(first_ + dy);
+            if (first_ == old) { first_ = before; return false; }
+        }
+    }
+    return false;
+}
+
 Window::Target Window::HitTest(int x, int y)
 {
     if (pages_.empty()) {

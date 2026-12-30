@@ -60,6 +60,9 @@
 #include "core/sound/master_volume.h"
 #include "core/sound/sound.h"
 #include "games/emperor/keys.h"
+#include "games/emperor/build_selection.h"
+#include "games/emperor/navigation.h"
+#include "core/input/gamepad.h"
 #include "games/emperor/message_list.h"
 #include "games/emperor/notice.h"
 #include "games/emperor/options_entry.h"
@@ -218,6 +221,7 @@ void ResetWindow()
 int WINAPI GameMain_detour(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
 {
     int r = o_GameMain(inst, prev, cmd, show);
+    core::input::gamepad::Shutdown();
     emperor::fullscreen::OnGameEnd();
     core::capture::Flush(15000); // screenshots still being written (e.g. F12 just before Exit)
     LogRates(" (game ended)");
@@ -264,6 +268,7 @@ const core::sim::panel_pause::PauseGame kPause("emperor", &emperor::options_wind
 
 int __cdecl LoopStep_detour()
 {
+    emperor::build_selection::OnLoop(); // XInput on the game thread; also disarms chords under our windows
     int paused = 0;
     if (core::sim::panel_pause::Loop(kPause, &paused)) {
         core::sound::layer1::Refresh(); // the game's volumes changed in the options window: heard at once
@@ -295,7 +300,9 @@ int __cdecl LoopStep_detour()
     if (watched) {
         core::diag::stall::Begin(core::diag::stall::Thread::Game);
     }
+    emperor::navigation::BeginGamePass();
     int r = Original(o_LoopStep, kLoopStep)();
+    emperor::build_selection::AfterLoop();
     if (watched) {
         core::diag::stall::End(core::diag::stall::Thread::Game);
     }
@@ -423,6 +430,8 @@ void __cdecl SimTick_detour()
 void __cdecl ScreenPresent_detour(int param)
 {
     emperor::fullscreen::OnPresent();
+    emperor::build_selection::OnPresent(GameAddress(__builtin_return_address(0)));
+    emperor::navigation::BeginOverlay();
     emperor::options_window::OnPresent(GameAddress(__builtin_return_address(0))); // over the frame just drawn
     if (param == 1 || *kPresentForce != 0) {
         core::output::HoldNextFrame(kPresentGateMs);
@@ -534,6 +543,7 @@ extern "C" void emperor_register_settings(void)
     emperor::preview_colors::RegisterSettings(); // [video] colorblind_mode
     emperor::city_picture::RegisterSettings();
     core::ui::side_extras::RegisterSettings(); // [ui] side_extras
+    emperor::build_selection::RegisterSettings(); // [input] gamepad prototype
     emperor::keys::RegisterSettings(); // 0.2.0 item 7: [keys], one setting per action
     // The settings file this version ships: an older file gets its descriptions (CMake embeds the file).
     core::settings::SetTemplate(emperor::kIniTemplate);
@@ -622,7 +632,9 @@ extern "C" void emperor_attach(void)
     core::sound::master_volume::Attach(kVolume); // [audio] master_volume: the game sets its stream volumes again
     emperor::side_extras::Attach(resolution); // [ui] side_extras: below the side panel, drawn with the window's painter
     emperor::game_menu::Attach();        // Esc and the pause menu (after the window; before the File menu)
+    emperor::navigation::Attach(); // checks menu_width before options_entry hooks it
     emperor::options_entry::Attach();    // after the window and options_original: the menus open the window
+    emperor::build_selection::Attach(); // after the options painter and native category hooks
     emperor::keys::Attach();             // 0.2.0 item 7: the key bindings (F6 opens the options window)
     emperor::intro::Attach(); // 0.2.0: [ui] intro_movie (Emperor.ini is not changed)
     emperor::message_list::Attach(); // [gameplay] message_list_full: the oldest message removed when the list is full

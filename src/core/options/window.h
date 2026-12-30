@@ -20,6 +20,7 @@ constexpr int kWidth = 640, kHeight = 480;
 // each its own font; a game with one set (Emperor's white and gold on brown) gives Label the Normal font and Accent
 // and Value the Gold one.
 enum class Font {
+    DialogTitle, // the smaller decorative heading used by native ministry dialogs
     Normal,   // on a light ground: text buttons, the text of the "keep this setting?" box
     Gold,     // emphasis on a light ground: the selected tab and category, the "keep this setting?" title
     Title,    // the window's title
@@ -186,6 +187,8 @@ public:
     void Tick(unsigned nowMs); // held arrows repeat; the tooltip appears after a short pause, beside the cursor
     void Draw(Painter &p);
 
+    bool CanNavigateTo(int x, int y); // real actionable region at this window coordinate
+    bool StepRow(int &x, int &y, int dy); // next control in a scrolling list, in window coordinates
     bool WaitingForKey() const { return capture_ >= 0; }
     unsigned EndedWaitVk() const { return endedVk_; } // the key that ended the last wait (0 none)
     bool Confirming() const { return confirm_.pending; }

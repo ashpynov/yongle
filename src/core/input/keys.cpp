@@ -1,6 +1,7 @@
 // See keys.h. Moved from Yongle's games/emperor/keys.cpp (for Zeus): the model of the
 // bindings without the game's addresses; Alt with a character eaten and the game's own posted F6/F7 are new.
 #include "core/input/keys.h"
+#include "core/input/gamepad.h"
 
 #include "core/diag/guard.h"
 #include "core/display/virtual_display.h"
@@ -279,6 +280,17 @@ bool Translate(UINT m, WPARAM w, LPARAM l)
     return c.handled;
 }
 
+bool Invoke(const char *actionKey)
+{
+    if (!g_game || !actionKey) return false;
+    for (int a = 0; a < g_count; ++a) {
+        if (std::strcmp(D(a).info.key, actionKey) == 0) {
+            return core::diag::Guarded(g_feature, [](void *p) { Fire(*static_cast<int *>(p)); }, &a);
+        }
+    }
+    return false;
+}
+
 SHORT KeyState(int vk, SHORT real)
 {
     if (g_pollVk == 0 || static_cast<unsigned>(vk) != g_pollVk || !core::diag::Enabled(g_feature)) {
@@ -329,6 +341,7 @@ bool IsOptionsKey(unsigned vk, unsigned mods)
 
 bool Held(unsigned vk)
 {
+    if (core::input::gamepad::Held(vk)) return true; // logical arrows, independent of keyboard rebinding
     if (!g_game || !core::diag::Enabled(g_feature)) {
         return g_system->held(vk);
     }

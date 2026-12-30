@@ -169,6 +169,10 @@ int main()
     g_redraws = 0;
     Check(pm::Open("Pause", items) && pm::IsOpen() && pm::Active() && g_redraws == 1, "Open: open, screen redrawn");
     Check(pm::Open("Other", {"x"}) && pm::IsOpen(), "Open while open: stays open (true)");
+    co::Menu navigationMenu;
+    navigationMenu.Set("Pause", items);
+    Check(pm::CanNavigateTo(ItemX(navigationMenu), ItemY(navigationMenu, 1)) && !pm::CanNavigateTo(0, 0),
+          "cursor navigation: button centre includes the game's dialog origin, background excluded");
 
     // Drawing: only where the game layer allows it; the menu's title and items, the screen redrawn under it.
     g_painter.Reset();

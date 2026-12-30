@@ -1,4 +1,5 @@
 #include "games/emperor/options_window.h"
+#include "games/emperor/navigation.h"
 
 #include "core/diag/guard.h"
 #include "core/display/tile_layout.h"
@@ -120,6 +121,7 @@ int FontId(co::Font f)
     case co::Font::Accent: // one set of fonts for the light and the dark ground (white and gold on brown)
     case co::Font::Value: return Id(kFontGold);
     case co::Font::Title: return Id(kFontTitle);
+    case co::Font::DialogTitle: return Id(0x1e1c); // Population History heading at 5b7719
     case co::Font::Small:
     case co::Font::SideRowName: return Id(kFontSmall);
     case co::Font::SideRowValue: return Id(kFontSmallGold);
@@ -145,22 +147,23 @@ public:
     {
         tl::WalkPieces(ox + x, oy + y, w, [&](int i, int xx, int yy) { Image(base + i, xx, yy); });
     }
-    void ButtonBar(int x, int y, int w, int style) override { Pieces(Id(kButton) + style * 3, x, y, w); }
-    void Strip(int x, int y, int w) override { Pieces(Id(kStrip) + kStripFirst, x, y, w); }
+    void ButtonBar(int x, int y, int w, int style) override { emperor::navigation::PainterButton(ox + x, oy + y, w, 25); Pieces(Id(kButton) + style * 3, x, y, w); }
+    void Strip(int x, int y, int w) override { emperor::navigation::PainterButton(ox + x, oy + y, w, 20); Pieces(Id(kStrip) + kStripFirst, x, y, w); }
     void Frame(int x, int y, int w, int h) override // button_frame_draw 0x5bf360, the darker set (+ 8)
     {
         const int b = Id(kFrame) + 8;
         tl::WalkFrame(ox + x, oy + y, w, h, [&](int i, int xx, int yy) { Image(b + i, xx, yy); });
     }
-    void Check(int x, int y, bool on) override { Image(Id(kCheck) + (on ? 2 : 3), ox + x, oy + y); }
+    void Check(int x, int y, bool on) override { emperor::navigation::PainterButton(ox + x, oy + y, 16, 16); Image(Id(kCheck) + (on ? 2 : 3), ox + x, oy + y); }
     void ArrowButton(int x, int y, co::Arrow a, co::ArrowState s) override
     {
+        emperor::navigation::PainterButton(ox + x, oy + y, 24, 24);
         int g = a == co::Arrow::Left ? kArrowLeft : a == co::Arrow::Right ? kArrowRight
                 : a == co::Arrow::Up ? kArrowUp : kArrowDown;
         Image(Id(g) + static_cast<int>(s), ox + x, oy + y);
     }
-    void Knob(int x, int y) override { Image(Id(kSmallOrbs) + 4, ox + x, oy + y); }
-    void Thumb(int x, int y) override { Image(Id(kThumb), ox + x, oy + y); }
+    void Knob(int x, int y) override { emperor::navigation::PainterButton(ox + x, oy + y, 16, 16); Image(Id(kSmallOrbs) + 4, ox + x, oy + y); }
+    void Thumb(int x, int y) override { emperor::navigation::PainterButton(ox + x, oy + y, 26, 26); Image(Id(kThumb), ox + x, oy + y); }
     void Line(int x, int y, int w) override // hline_draw 0x5bf250
     {
         const int b = Id(kLine);
@@ -196,6 +199,7 @@ std::vector<co::Page> BuildPages()
     {
         co::Category c{"Interface", {}};
         Add(c.rows, "ui", "side_extras");
+        Add(c.rows, "input", "gamepad");
         general.categories.push_back(std::move(c));
     }
     {
@@ -419,6 +423,68 @@ bool OpenCategory(int page, const char *name)
 bool OpenHotkeys()
 {
     return oh::OpenHotkeys();
+}
+
+void DrawGamepadHelp(co::Painter &p)
+{
+    using F = co::Font;
+    struct Row { const char *button, *action; };
+    static constexpr Row basic[] = {
+        {"Left Stick", "Move pointer"},
+        {"A", "Build or Inspect or Left-click"}, {"B", "Back or Inspect or Right-click"},
+        {"LS click", "Normal view"}, {"Right Stick", "Pan city"},
+        {"RS Up / Down", "Scroll dialogs"}, {"DPad", "Navigate controls"}, {"View", "City summary"},
+        {"X", "Pick building"}, {"Y", "Rotate building"},
+        {"LB", "Pause or Resume"},
+        {"Menu", "Menu or Back"}, {"Menu (2 sec)", "Show this guide"},
+    };
+    static constexpr Row build[] = {
+        {"DPad Up / Down", "Change category"}, {"DPad Left / Right", "Change building"},
+        {"A", "Pick building"}, {"X", "Road"}, {"Y", "Roadblock"}, {"B", "Clear land"},
+    };
+    static constexpr Row control[] = {
+        {"DPad Up / Down", "Ministry reports"}, {"DPad Left / Right", "City overlays"}, {"View", "China map"},
+        {"Left Stick", "Triple pointer speed"}, {"RS Left / Right", "Rotate city"},
+        {"RS Up / Down", "Zoom In or Out"}, {"RS click", "Face north"},
+        {"LB / RB", "Slower / Faster"}, {"LT + RT + LS", "Drag city map"},
+    };
+    auto requiredWidth = [&](const auto &rows) {
+        int button = 0, action = 0;
+        for (const auto &row : rows) {
+            button = std::max(button, p.TextWidth(row.button, F::Gold));
+            action = std::max(action, p.TextWidth(row.action, F::Normal));
+        }
+        return button + action + 36;
+    };
+    const int column = std::max({300, requiredWidth(basic), requiredWidth(build), requiredWidth(control)});
+    const int width = column * 2 + 40, left = (640 - width) / 2;
+    p.Panel(left, 0, width, 480);
+    constexpr auto heading = "Gamepad Control";
+    p.Text(heading, left + 24, 16, F::DialogTitle);
+    auto section = [&](int x, int y, int w, int h, const char *title, const auto &rows, int spacing) {
+        p.Inset(x, y, w, h);
+        p.Text(title, x + (w - p.TextWidth(title, F::Gold)) / 2, y + 10, F::Gold);
+        p.Line(x + 16, y + 31, w - 32);
+        int col = 0;
+        for (const auto &row : rows) col = std::max(col, p.TextWidth(row.button, F::Gold));
+        const int actionX = x + 24 + col;
+        int top = y + 42;
+        for (const auto &row : rows) {
+            p.Text(row.button, x + 12, top, F::Gold);
+            p.Text(row.action, actionX, top, F::Normal);
+            top += spacing;
+        }
+    };
+    section(left + 12, 48, column, 416, "General", basic, 22);
+    section(left + 28 + column, 48, column, 176, "Hold Right Trigger - Construction", build, 21);
+    section(left + 28 + column, 232, column, 232, "Hold Left Trigger - Ministries and View", control, 20);
+    p.Line(left + 28, 380, column - 32);
+    int y = 392;
+    for (const auto &row : {Row{"* LS / RS", "Left or Right Stick"}, Row{"* LT / RT", "Left or Right Trigger"}, Row{"* LB / RB", "Left or Right Bumper"}}) {
+        p.Text(row.button, left + 24, y, F::Normal);
+        p.Text(row.action, left + 124, y, F::Normal);
+        y += 21;
+    }
 }
 
 bool OpenPause()

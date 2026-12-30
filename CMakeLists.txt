@@ -134,6 +134,8 @@ set(CORE_SOURCES
     src/core/ui/panel.cpp
     src/core/ui/hotkey.cpp
     src/core/input/keys.cpp
+    src/core/input/gamepad.cpp
+    src/core/input/navigation.cpp
     src/core/options/window.cpp
     src/core/options/menu.cpp
     src/core/options/pause_menu.cpp
@@ -258,7 +260,13 @@ target_link_libraries(test_sound PRIVATE minhook)
 
 # Offline test of core/input/keys: the key bindings on a fake game and a fake system (the game's own posted F6/F7, the
 # options and Esc callbacks, Alt characters, the editor's actions, a fault).
-add_executable(test_keys proxy/ddraw/test_keys.cpp src/core/input/keys.cpp src/core/config.cpp src/core/log.cpp
+# XInput polling/chords and bounded Emperor build-menu traversal on fake devices and menus.
+add_executable(test_gamepad proxy/ddraw/test_gamepad.cpp src/core/input/gamepad.cpp
+    src/games/emperor/build_catalog.cpp src/core/input/navigation.cpp)
+target_include_directories(test_gamepad PRIVATE src)
+target_link_options(test_gamepad PRIVATE -static)
+
+add_executable(test_keys proxy/ddraw/test_keys.cpp src/core/input/keys.cpp src/core/input/gamepad.cpp src/core/config.cpp src/core/log.cpp
     src/core/diag/guard.cpp src/core/platform/files.cpp src/core/hook/hook.cpp src/core/settings/settings.cpp
     src/core/settings/ini_text.cpp src/core/ui/hotkey.cpp src/core/game.cpp)
 target_include_directories(test_keys PRIVATE src)
@@ -491,7 +499,7 @@ target_link_options(test_options_host PRIVATE -static)
 # note on a key in use.
 add_executable(test_hotkeys_page proxy/ddraw/test_hotkeys_page.cpp src/core/options/hotkeys_page.cpp
     src/core/options/setting_rows.cpp src/core/options/option_text.cpp src/core/options/menu_text.cpp
-    src/core/input/keys.cpp src/core/settings/settings.cpp src/core/settings/ini_text.cpp src/core/ui/hotkey.cpp
+    src/core/input/keys.cpp src/core/input/gamepad.cpp src/core/settings/settings.cpp src/core/settings/ini_text.cpp src/core/ui/hotkey.cpp
     src/core/diag/guard.cpp src/core/log.cpp src/core/platform/files.cpp src/core/game.cpp)
 target_include_directories(test_hotkeys_page PRIVATE src)
 target_link_options(test_hotkeys_page PRIVATE -static)

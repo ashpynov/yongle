@@ -100,6 +100,9 @@ const char *PauseText();
 
 int ActionCount();
 const ActionInfo &Action(int i);
+// Invoke a registered action by its stable key, independently of physical key rebinding.
+// Game thread; the caller checks screen/modal policy. Preserves native polling (e.g. Rotate).
+bool Invoke(const char *actionKey);
 
 // The translator and the key-state filter as installed (also for the offline tests).
 bool Translate(UINT message, WPARAM wparam, LPARAM lparam);

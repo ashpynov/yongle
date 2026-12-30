@@ -8,6 +8,7 @@
 #include "core/hook/hook.h"
 #include "core/game.h"
 #include "core/log.h"
+#include "core/input/gamepad.h"
 #include "core/config.h"
 #include "core/output/sdl_output.h"
 #include "core/settings/settings.h"
@@ -330,6 +331,9 @@ SHORT WINAPI GetAsyncKeyState_detour(int vk)
     if ((core::ui::IsOpen() || ModalActive()) && Acting(__builtin_return_address(0), nullptr)) {
         return 0;
     }
+    if (core::input::gamepad::Held(static_cast<unsigned>(vk)) && Acting(__builtin_return_address(0), nullptr)) {
+        return static_cast<SHORT>(0x8000);
+    }
     if (g_keyStateFilter && Acting(__builtin_return_address(0), nullptr)) {
         return g_keyStateFilter(vk, o_GetAsyncKeyState(vk)); // the game's poll, as the bindings answer it
     }
@@ -347,6 +351,9 @@ SHORT WINAPI GetKeyState_detour(int vk)
     }
     if ((core::ui::IsOpen() || ModalActive()) && Acting(__builtin_return_address(0), nullptr)) {
         return 0;
+    }
+    if (core::input::gamepad::Held(static_cast<unsigned>(vk)) && Acting(__builtin_return_address(0), nullptr)) {
+        return static_cast<SHORT>(0x8000);
     }
     return o_GetKeyState(vk);
 }
@@ -1155,8 +1162,22 @@ void LogDisplayEvent(HWND hwnd, UINT m, WPARAM w, LPARAM l)
     }
 }
 
+// Arrow events go straight to the native procedure; Held also feeds its async polls and smooth scrolling.
+void GamepadKey(unsigned vk, bool down)
+{
+    const unsigned scan = MapVirtualKeyW(vk, MAPVK_VK_TO_VSC);
+    const unsigned flags = 1u | (scan << 16) | (1u << 24) | (down ? 0u : (3u << 30));
+    SendToGame(down ? WM_KEYDOWN : WM_KEYUP, vk, static_cast<LPARAM>(flags));
+}
+
 LRESULT CALLBACK SubclassProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
 {
+    if (hwnd == g_hwnd && m == WM_NCDESTROY) core::input::gamepad::SetWindow(nullptr, nullptr);
+    // The main menu may keep drawing WM_PAINT instead of entering the city loop or dispatching a low-priority timer.
+    if (hwnd == g_hwnd && m == WM_PAINT) core::input::gamepad::Update();
+    if (hwnd == g_hwnd && (m == WM_KILLFOCUS || (m == WM_ACTIVATEAPP && !w))) {
+        core::input::gamepad::LostFocus();
+    }
     if (m == g_settingsMessage && m != 0 && hwnd == g_hwnd) {
         core::settings::RunPending();
         return 0;
@@ -1220,6 +1241,18 @@ LRESULT CALLBACK SubclassProc(HWND hwnd, UINT m, WPARAM w, LPARAM l)
     }
     else if (hwnd == g_hwnd && g_clipped) {
         UpdateClip(); // fullscreen again: released
+    }
+    // Both stick motion and D-pad jumps generate WM_MOUSEMOVE. Focus can return
+    // with either a null cursor or a negative ShowCursor count.
+    if (hwnd == g_hwnd && m == WM_MOUSEMOVE && !g_cursorHidden && GetForegroundWindow() == hwnd) {
+        CURSORINFO info{};
+        info.cbSize = sizeof(info);
+        if (GetCursorInfo(&info) && info.flags == 0) {
+            if (!GetCursor()) o_SetCursor(g_exeCursor ? g_exeCursor : LoadCursor(nullptr, IDC_ARROW));
+            int count = ShowCursor(TRUE);
+            if (count > 0) ShowCursor(FALSE); // already enabled, balance the probe
+            while (count < 0) count = ShowCursor(TRUE);
+        }
     }
     if (hwnd == g_hwnd && m == WM_SETCURSOR && g_cursorHidden) {
         o_SetCursor(nullptr); // a drag scroll (HideCursor): no cursor, not even the class's
@@ -1487,6 +1520,7 @@ bool Attach(HWND hwnd, core_scaling scaling, core_present_mode present)
             SetWindowLongPtrA(hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&SubclassProc)));
         g_settingsMessage = RegisterWindowMessageA("ImpressionsEngine.Settings");
         core::settings::SetWakeup(&WakeForSettings);
+        core::input::gamepad::SetWindow(hwnd, &GamepadKey);
         core_log("display: attached to window %p (mouse messages subclassed, previous procedure %p)", (void *)hwnd,
                  reinterpret_cast<void *>(g_prevProc));
         if (bg::Autorun()) {

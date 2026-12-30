@@ -360,6 +360,14 @@ int main()
     Check(p.Find("thumb") && w.MaxFirstRow() > 0, "a long category scrolls");
     Check(AllInside(p), "everything inside the window (scrolling)");
     int maxFirst = w.MaxFirstRow();
+    int rowX = co::Window::kListX + 26, rowY = co::Window::kContentY + 26;
+    int steps = 0;
+    while (steps < 20 && w.StepRow(rowX, rowY, 1)) ++steps;
+    Check(steps == 13 && w.FirstRow() == maxFirst && w.CanNavigateTo(rowX, rowY),
+          "D-pad reaches the last checkbox by scrolling");
+    while (steps > 0 && w.StepRow(rowX, rowY, -1)) --steps;
+    Check(steps == 0 && w.FirstRow() == 0 && !w.StepRow(rowX, rowY, -1),
+          "D-pad returns to the first checkbox and can leave the list");
     w.Wheel(-1);
     Check(w.FirstRow() == 1, "wheel down one row");
     w.Wheel(-100);

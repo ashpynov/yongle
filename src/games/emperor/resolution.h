@@ -26,6 +26,7 @@ void OnLoop();
 // True while a front-end screen (a full-screen picture: menus, loading, victory and defeat) runs in its 1024x768
 // frame, i.e. from a full-screen picture until the next city screen (framed by games/emperor/fullscreen.h).
 bool FrontEnd();
+void InfoNavigationOffset(int *dx, int *dy); // input rectangles -> displayed information window
 
 // The city's scale on the screen (0.2.0 item 8): screen (or window client) pixels per game pixel at the city's
 // resolution setting, the smaller of width and height (Auto, a fixed size and the window alike). The front-end

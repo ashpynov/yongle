@@ -18,6 +18,7 @@ bool OpenHotkeys(); // the Hotkeys window alone (the game's Options menu); false
 // The pause menu: Continue, Replay map, Load / Save / Delete game, Options, Exit to
 // main menu, Exit game; the game is paused while it is open. false: not available.
 bool OpenPause();
+void DrawGamepadHelp(core::options::Painter &painter);
 bool OpenCategory(int page, const char *name); // at the category of that name (its first when none has it)
 // The pages and categories the menus open (BuildPages' order).
 constexpr int kPageGeneral = 0, kPageVideo = 1, kPageAudio = 2;

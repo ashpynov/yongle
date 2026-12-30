@@ -49,3 +49,6 @@ shots/
 
 # README screenshots: the published files are the .webp next to it; the full PNG originals stay local
 screenshots/source/
+
+# Local development tools and analysis
+.work/

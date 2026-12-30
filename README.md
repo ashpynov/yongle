@@ -1,4 +1,9 @@
+# THIS IS A FORK OF ORIGINAL YONGLE
+
+**This is fork** please consider to use original **Modern display and quality-of-life improvements for *Emperor: Rise of the Middle Kingdom* (2002).** : https://github.com/riap0526/yongle/releases/latest
+
 **English** | [繁體中文](readme/README.zh-TW.md) | [简体中文](readme/README.zh-CN.md)
+
 
 # Yongle
 
